@@ -16,6 +16,259 @@ import pytest
 from services.field_extractor import extract_fields
 
 
+def test_cam_extracts_only_unambiguous_application_details() -> None:
+    text = """CREDIT APPROVAL MEMO
+APPLICATION DETAILS
+Application Id
+RJ000028546
+Loan Type
+LAP_RAJ
+Name
+Aarav Demoaq
+Tenure
+60
+Mobile Number
+8107058694
+Purpose of Loan
+Extension / Renovation Of House
+Branch Name
+JHALAWAR
+Requested Loan Amount
+275000.00
+Requested IRR
+26.00
+"""
+    result = extract_fields("CAM", text)
+    assert result["application_number"] == "RJ000028546"
+    assert result["applicant_name"] == "Aarav Demoaq"
+    assert result["phone_number"] == "8107058694"
+    assert result["tenure"] == 60
+    assert result["requested_amount"] == "275000"
+    assert result["roi"] == pytest.approx(26.0)
+
+
+def test_cam_extracts_person_scoped_mobile_rows() -> None:
+    text = """CREDIT APPROVAL MEMO
+APPLICATION DETAILS
+PERSONAL DETAILS
+Applicant
+Aarav Demoaq
+8107058694
+18-May-1994
+32
+Coapplicant
+Aarav Demoat
+9509341692
+05-June-1961
+65
+Coapplicant
+Aarav Demoar
+9509341692
+01-January-
+1962
+64
+"""
+    records = extract_fields("CAM", text)["person_records"]
+    assert records == [
+        {"applicant_name": "Aarav Demoaq", "phone_number": "8107058694", "date_of_birth": "1994-05-18"},
+        {"applicant_name": "Aarav Demoat", "phone_number": "9509341692", "date_of_birth": "1961-06-05"},
+        {"applicant_name": "Aarav Demoar", "phone_number": "9509341692", "date_of_birth": "1962-01-01"},
+    ]
+
+
+def test_cam_extracts_person_scoped_kyc_address_and_scores() -> None:
+    text = """CREDIT APPROVAL MEMO
+KYC DOCUMENTS
+Applicant
+Aarav Demoaq
+XXXXXXXX9108
+ZZZPD0003Z
+CoApplicant
+Aarav Demoar
+********1187
+ZZZPD0007Z
+ADDRESSES
+Applicant
+Aarav Demoaq
+Owned
+Current
+S/O: Aarav Demoat, Semlibakta, Rajasthan, India, 326502
+Co-Applicant
+Aarav Demoar
+Owned
+Permanent
+W/O: Ukar Lal, Semlibakta, Rajasthan, India, 326502
+CREDIT SCORE
+Applicant
+Aarav Demoaq
+CRIF
+786
+Coapplicant
+Aarav Demoar
+CIBIL
+714
+Coapplicant
+Aarav Demoar
+CRIF
+NA
+"""
+    records = extract_fields("CAM", text)["person_records"]
+    assert {"applicant_name": "Aarav Demoaq", "aadhaar_last4": "9108", "pan_number": "ZZZPD0003Z"} in records
+    assert any(record.get("permanent_address", "").startswith("W/O: Ukar Lal") for record in records)
+    assert {"applicant_name": "Aarav Demoaq", "crif_score": "786"} in records
+    assert {"applicant_name": "Aarav Demoar", "cibil_score": "714"} in records
+    assert not any(record.get("crif_score") == "NA" for record in records)
+
+
+def test_application_form_keeps_coapplicant_kyc_rows_person_scoped() -> None:
+    text = """CO-APPLICANT KYC DETAILS
+APPLICANT NAME
+AADHAAR
+PAN
+Aarav Demoat
+XXXXXXXX7326
+ZZZPD0002Z
+Not Provided
+Aarav Demoar
+********1187
+ZZZPD0007Z
+Not Provided
+"""
+    result = extract_fields("Application Form", text)
+    assert result["pan_number"] is None
+    assert result["person_records"] == [
+        {"applicant_name": "Aarav Demoat", "aadhaar_last4": "7326", "pan_number": "ZZZPD0002Z"},
+        {"applicant_name": "Aarav Demoar", "aadhaar_last4": "1187", "pan_number": "ZZZPD0007Z"},
+    ]
+
+
+def test_kfs_extracts_emi_from_monthly_apr_illustration_row() -> None:
+    text = """Sanctioned Loan Amount (in Rupees)
+275000.00 /-
+Type of EMI Amount of each EMI (in Rupees) and nos. of EMIs
+Monthly 8234.00 & 60
+"""
+    assert extract_fields("KFS", text)["emi"] == "8234"
+
+
+def test_kfs_extracts_recurring_emi_from_repayment_schedule() -> None:
+    text = """Repayment Schedule under Equated Periodic Instalment
+S No.
+Opening Balance
+EMI (In Rs.)
+Principal
+Interest
+Closing Balance
+1
+275000
+2582.00
+0.00
+2582.00
+275000
+2
+275000
+8234.00
+2276.00
+5958.00
+272724
+3
+272724
+8234.00
+2325.00
+5909.00
+270399
+"""
+    assert extract_fields("KFS", text)["emi"] == "8234"
+
+
+def test_pan_extracts_name_when_ocr_prefixes_name_label() -> None:
+    text = "Permanent Account Number ZZZPD0007Z HName Aarav Demoar a9 Date 01/01/1962 of Birth"
+    assert extract_fields("PAN", text)["applicant_name"] == "Aarav Demoar"
+
+
+def test_bank_approval_does_not_assign_employee_signature_mobile_to_customer() -> None:
+    text = """Request for Approval - new bank accounts
+A/c No.: 0071000100264386
+Name: Mr. Aarav Demoaq
+E NACH done
+Designation: BM | Department: Sales
+Mobile: 9166511960
+"""
+    result = extract_fields("Bank Statement", text)
+    assert result["phone_number"] is None
+    assert result["nach_status"] == "done"
+
+
+def test_utility_bill_extracts_flattened_inline_address_without_billing_month_as_pin() -> None:
+    text = "ONKAR LAL S/O KANMA MEHAR SEMLI BAKTA SEMLI BAKTA 202606 10026 09-06-2026"
+    result = extract_fields("Utility Bill", text)
+    assert result["address"] == "S/O KANMA MEHAR SEMLI BAKTA SEMLI BAKTA"
+    assert result["pin_code"] is None
+    assert result["bill_date"] == "2026-06-09"
+
+
+def test_application_extracts_coapplicant_table_rows() -> None:
+    text = """CO-APPLICANT DETAILS
+Aarav Demoat
+05-June-
+1961
+Kanha
+9509341692
+FATHER
+No
+Aarav Demoar
+01-January-
+1962
+Ukar Lal
+7339781668
+MOTHER
+No
+"""
+    records = extract_fields("Application Form", text)["person_records"]
+    assert [record["applicant_name"] for record in records] == ["Aarav Demoat", "Aarav Demoar"]
+    assert [record["phone_number"] for record in records] == ["9509341692", "7339781668"]
+
+
+def test_cersai_uses_debtor_pan_not_cersai_corporate_pan() -> None:
+    text = """Debtor Based Search Report
+CERSAI Details
+PAN
+ZZZPD0001Z
+Search Reference Number
+4186439765923
+Search Criteria Entered
+Name of the Debtor
+Aarav Demoaq
+PAN
+ZZZPD0003Z
+Date Of Birth
+1994-12-05
+Search Output Details
+No Match Found
+"""
+    result = extract_fields("CERSAI Report", text)
+    assert result["applicant_name"] == "Aarav Demoaq"
+    assert result["pan_number"] == "ZZZPD0003Z"
+    assert result["date_of_birth"] == "1994-12-05"
+
+
+def test_asset_cersai_does_not_expose_cersai_corporate_pan_as_borrower_pan() -> None:
+    result = extract_fields(
+        "CERSAI Report",
+        "Asset Based Search Report\nCERSAI Details\nPAN\nZZZPD0001Z\nSearch Criteria Entered\nAsset Category\nImmovable",
+    )
+    assert result["pan_number"] is None
+
+
+def test_pdc_counts_unique_cheque_numbers_from_repeated_ocr() -> None:
+    result = extract_fields(
+        "PDC",
+        '"865981"326024025 "865982"326024025 "865983"326024025 865981326024025',
+    )
+    assert result["cheque_numbers"] == ["865981", "865982", "865983"]
+    assert result["cheque_count"] == 3
+
+
 # ════════════════════════════════════════════
 # SANCTION LETTER
 # ════════════════════════════════════════════
@@ -203,6 +456,23 @@ def test_utility_bill_extracts_address_proof_fields() -> None:
     assert result["pin_code"] == "110001"
 
 
+def test_utility_bill_does_not_treat_billing_month_as_pin_code() -> None:
+    result = extract_fields(
+        "Utility Bill",
+        "ONKAR LAL S/O KANHA MEHAR SEMLI BAKTA 202606 10026 5 BAKTA",
+    )
+    assert result["applicant_name"] == "ONKAR LAL"
+    assert result["pin_code"] is None
+
+
+def test_aadhaar_address_stops_at_first_pin_code() -> None:
+    result = extract_fields(
+        "Aadhaar",
+        "Unique Identification Authority of India Address: W/O: Ukar Lal, Semlibakta, Jhalawar, Rajasthan 326502 2271 5385 1187 help@uidai.gov.in",
+    )
+    assert result["address"] == "W/O: Ukar Lal, Semlibakta, Jhalawar, Rajasthan 326502"
+
+
 # ════════════════════════════════════════════
 # PAN
 # ════════════════════════════════════════════
@@ -229,6 +499,14 @@ class TestPAN:
         result = self._extract("Income Tax Department")
         assert result["pan_number"] is None
 
+    def test_inline_bilingual_pan_card_extracts_name_and_dob(self) -> None:
+        result = self._extract(
+            "Permanent ZZZPD0007Z Account Number नामWName Aarav Demoar "
+            "जम fafuDate 01701/1962 ofBnu"
+        )
+        assert result["applicant_name"] == "Aarav Demoar"
+        assert result["dob"] == "1962-01-01"
+
 
 # ════════════════════════════════════════════
 # AADHAAR
@@ -248,6 +526,20 @@ class TestAadhaar:
         result = self._extract(text)
         assert result["dob"] == "1985-08-15"
         assert "Main Street" in result["address"]
+
+    def test_digitally_signed_xml_uses_holder_poa_not_certificate_address(self) -> None:
+        text = (
+            '<UidData uid="xxxxxxxx9108"><Poi dob="18-05-1994" gender="M" name="Aarav Demoaq"/>'
+            '<Poa co="S/O: Aarav Demoat" country="India" dist="Jhalawar" pc="326502" '
+            'state="Rajasthan" street="mehar basti" vtc="Semlibakta"/>'
+            '<X509SubjectName>postalCode=110003,O=DIGITAL INDIA CORPORATION</X509SubjectName>'
+        )
+        result = self._extract(text)
+        assert result["applicant_name"] == "Aarav Demoaq"
+        assert result["aadhaar_last4"] == "9108"
+        assert result["address"].startswith("S/O: Aarav Demoat")
+        assert "DIGITAL INDIA" not in result["address"]
+        assert result["related_person_name"] == "Aarav Demoat"
 
 
 # ════════════════════════════════════════════
@@ -380,6 +672,45 @@ class TestCRIFReport:
         result = self._extract("CRIF Report with no score information")
         assert result["credit_score"] is None
 
+    def test_bureau_columns_are_not_current_loan_fields(self) -> None:
+        result = self._extract(
+            "Consumer Name:\nAarav Demoar\nBRANCH ID:\nBRANCH3217\n"
+            "APR MAR MAY\nSanctioned Amount: 285,000"
+        )
+        assert "branch" not in result
+        assert "apr" not in result
+        assert "sanction_amount" not in result
+
+
+def test_bilingual_loan_table_extracts_actual_values() -> None:
+    result = extract_fields(
+        "Loan Agreement",
+        "Amount of Facility (in Rs.)\nऋण राशि\n275000.00\n"
+        "Term or Tenure\nअवधि\n60\nRate of Interest\nब्याज\n26.00 %\n"
+        "EMI Amount* (in Rs.)\nईएमआई\n8234.00",
+    )
+    assert result["loan_amount"] == "275000"
+    assert result["tenure"] == 60
+    assert result["roi"] == pytest.approx(26.0)
+    assert result["emi"] == "8234"
+
+
+def test_kfs_does_not_use_unrelated_percentage_as_roi() -> None:
+    result = extract_fields("KFS", "Disbursement in Stages or 100% upfront")
+    assert result["roi"] is None
+
+
+def test_bilingual_application_form_extracts_primary_values_not_header_phone() -> None:
+    result = extract_fields(
+        "Application Form",
+        "Ph.: 9374200200\nAPPLICATION DETAILS\nLOAN AMOUNT\nऋण राशि\n275000.00 /-\n"
+        "APPLICANT DETAILS\nNAME\nनाम\nAarav Demoaq\nDATE OF BIRTH\nजन्म\n18-May-1994",
+    )
+    assert result["applicant_name"] == "Aarav Demoaq"
+    assert result["date_of_birth"] == "1994-05-18"
+    assert result["loan_amount"] == "275000"
+    assert result["phone_number"] is None
+
 
 # ════════════════════════════════════════════
 # BANK STATEMENT
@@ -394,6 +725,19 @@ class TestBankStatement:
         result = self._extract("Account Number: 123456789012\nIFSC: HDFC0001234")
         assert result["account_number"] == "123456789012"
         assert result["ifsc"] == "HDFC0001234"
+
+    def test_profile_table_extracts_owner_and_statement_period(self) -> None:
+        result = self._extract(
+            "Statement From : 19 Jun 2025\nStatement To : 19 Jun 2026\n"
+            "Bank\n: Punjab National Bank\nAccount Number\n: XXXXXXXXXXXX4386\n"
+            "Name\nDoB\nMobile\nPAN\nCKYC\nAarav Demoaq\n1994-05-18\n"
+            "8107058694\nZZZPD0003Z\nIFSC PUNB0007100"
+        )
+        assert result["account_holder_name"] == "Aarav Demoaq"
+        assert result["bank_name"] == "Punjab National Bank"
+        assert result["pan_number"] == "ZZZPD0003Z"
+        assert result["statement_period_start"] == "2025-06-19"
+        assert result["statement_period_end"] == "2026-06-19"
 
 
 # ════════════════════════════════════════════
