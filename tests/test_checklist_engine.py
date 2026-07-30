@@ -428,30 +428,30 @@ def test_coapplicant_presence_and_match_verifies_against_correct_person() -> Non
             1,
             "PAN Card",
             person_id="coapplicant_1",
-            extracted_fields={"pan_number": "ZZZPD0002Z"},
+            extracted_fields={"pan_number": "TSTBB0002T"},
         ),
         _confident_page(2, "Application Form"),
     ]
 
     system_data = {
-        "pan_number": "ZZZPD0003Z",  # primary PAN
+        "pan_number": "TSTAA0001T",  # primary PAN
         "applicant_name": "Aarav Demoaq",
         "reference_data": {
             "primary": {
                 "person_id": "primary",
                 "applicant_name": "Aarav Demoaq",
-                "pan_number": "ZZZPD0003Z",
+                "pan_number": "TSTAA0001T",
             },
             "coapplicant_1": {
                 "person_id": "coapplicant_1",
                 "applicant_name": "Aarav Demoat",
-                "pan_number": "ZZZPD0002Z",
+                "pan_number": "TSTBB0002T",
             },
         },
     }
 
     # If the fix works:
-    # 1. It checks the coapplicant_1 page against coapplicant_1 reference PAN ("ZZZPD0002Z") and finds a MATCH.
+    # 1. It checks the coapplicant_1 page against coapplicant_1 reference PAN ("TSTBB0002T") and finds a MATCH.
     # 2. No FIELD_MISMATCH anomaly should be produced.
     anomalies = run_checks(pages, system_data, system_data, "LAP")
     mismatch_anomalies = [
