@@ -221,10 +221,6 @@ export function getDecisionProcessingState(status: unknown, isStale = false): De
   return "incomplete";
 }
 
-export function isDecisionProcessingBlocked(status: unknown, isStale = false): boolean {
-  return getDecisionProcessingState(status, isStale) === "blocked";
-}
-
 function checkedSet(value: ReadonlySet<string> | readonly string[] | undefined): ReadonlySet<string> {
   return value instanceof Set ? value : new Set(value ?? []);
 }

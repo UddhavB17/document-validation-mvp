@@ -82,7 +82,6 @@ function ApiHealthWidget() {
       ) : (
         <StatusBadge status={healthStatus} />
       )}
-      <code className="app-shell__endpoint">127.0.0.1:8000</code>
     </div>
   );
 }
@@ -105,7 +104,6 @@ function ShellChrome({
   const { locale } = useLocale();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
-  const [nowLabel, setNowLabel] = useState("--:--");
   const applicationId = getApplicationIdFromPath(pathname);
   const isAdmin = role === "admin";
   const primaryNav = isAdmin ? ADMIN_NAV : OPERATIONS_NAV;
@@ -113,22 +111,6 @@ function ShellChrome({
   const headerTitle = resolveHeaderTitle(pathname, applicationId, isAdmin);
   const reviewerLabel = displayName?.trim() || email?.split("@")[0] || "Reviewer";
   const avatarLetter = reviewerLabel.charAt(0).toUpperCase() || "R";
-
-  useEffect(() => {
-    const tick = () => {
-      const now = new Date();
-      setNowLabel(
-        now.toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }),
-      );
-    };
-    tick();
-    const id = window.setInterval(tick, 30000);
-    return () => window.clearInterval(id);
-  }, []);
 
   const closeMobileNavigation = () => setIsMobileNavOpen(false);
 
@@ -148,6 +130,7 @@ function ShellChrome({
             <Link href={homeHref} className="app-shell__brand" aria-label="MS Fincap document review home" onClick={closeMobileNavigation}>
               <Image
                 src="/ms-fincap-logo.png"
+                unoptimized
                 alt="MS Fincap — Your Financial Navigator"
                 width={112}
                 height={80}
@@ -284,7 +267,6 @@ function ShellChrome({
             <span className="app-shell__header-title">{headerTitle}</span>
           </div>
           <div className="app-shell__header-meta">
-            <span className="app-shell__sync">Synced · {nowLabel}</span>
             <span className="app-shell__user-chip">
               <span className="app-shell__user-avatar" aria-hidden="true">{avatarLetter}</span>
               <span className="hidden sm:inline">{reviewerLabel}</span>

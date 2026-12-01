@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useParams, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
 import { ErrorMessage, LoadingMessage } from "@/components/Message";
 const EvidenceWizard = dynamic(
@@ -11,47 +11,45 @@ const EvidenceWizard = dynamic(
   { ssr: false },
 );
 import type { WizardMode } from "@/components/ops/EvidenceWizard";
-import { FindingsList, PagesToVerifyChips } from "@/components/ops/FindingsList";
+import { FindingsList } from "@/components/ops/FindingsList";
 import { LedgerStamp } from "@/components/ops/LedgerStamp";
 import { OpsChecklist } from "@/components/ops/OpsChecklist";
-import { clampPercentage, opsFindingExplanation, pickText, statusProgressPercentage, takeTopFindings } from "@/components/ops/opsUtils";
-import { normalizeOpsStatus } from "@/components/ops/StatusPill";
-import type { OpsFinding } from "@/lib/api";
+import { ReviewNarrative } from "@/components/ReviewNarrative";
+import { clampPercentage, pickText, statusProgressPercentage } from "@/components/ops/opsUtils";
+import { opsStatusSchema, type OpsReviewItem } from "@/lib/api";
 import { t, useLocale } from "@/lib/i18n";
 import { isApplicationReviewPollingStatus, useApplicationStatus, useClaimOpsCase, useCurrentUser, useOpsApplication, useOpsWorkflow, useReleaseOpsCase, useRequestOpsDocuments, useReviewNextOpsCase, useSaveOpsCheck, useUpdateOpsDocumentItem } from "@/lib/queries";
 
-function OpsWorkflowPanel({ applicationId, onOpenPage }: { applicationId: number; onOpenPage: (page: number) => void }) {
-  const { locale } = useLocale();
+import { belongsToView, isOpenCheck, workView, type CheckDecision } from "@/components/ops/reviewWork";
+
+function OpsWorkflowPanel({ applicationId, draft }: { applicationId: number; draft: string | null }) {
   const workflow = useOpsWorkflow(applicationId);
   const currentUser = useCurrentUser();
   const claimCase = useClaimOpsCase(applicationId);
   const releaseCase = useReleaseOpsCase(applicationId);
-  const saveCheck = useSaveOpsCheck(applicationId);
   const requestDocuments = useRequestOpsDocuments(applicationId);
   const updateDocument = useUpdateOpsDocumentItem(applicationId);
   const nextCase = useReviewNextOpsCase();
   const [requestedItems, setRequestedItems] = useState("");
   const [requestMessage, setRequestMessage] = useState("");
   const [followUpAt, setFollowUpAt] = useState("");
-  const [linkedFileId, setLinkedFileId] = useState("");
+  const [linkedFileIds, setLinkedFileIds] = useState<Record<number, string>>({});
+  const documentInput = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (draft) {
+      setRequestedItems(draft);
+      documentInput.current?.focus();
+    }
+  }, [draft]);
   const [feedback, setFeedback] = useState("");
   const data = workflow.data;
   const ownerId = data?.case.owner_user_id;
-  const isOwner = ownerId === currentUser.data?.id;
-  const titleFor = (value: unknown) => {
-    if (typeof value === "string") return value;
-    if (value && typeof value === "object") {
-      const localized = value as { en?: unknown; hi?: unknown };
-      const selected = localized[locale] ?? localized.en;
-      return typeof selected === "string" ? selected : "Review item";
-    }
-    return "Review item";
-  };
+  const isOwner = ownerId != null && ownerId === currentUser.data?.id;
   async function sendDocumentRequest() {
     const items = requestedItems.split("\n").map((item) => item.trim()).filter(Boolean);
     try {
       await requestDocuments.mutateAsync({ message: requestMessage, items, follow_up_at: followUpAt ? new Date(followUpAt).toISOString() : undefined });
-      setRequestedItems(""); setRequestMessage(""); setFeedback("Document request saved. This case is now waiting for documents.");
+      setRequestedItems(""); setRequestMessage(""); setFollowUpAt(""); setFeedback("Document request saved. This case is now waiting for documents.");
     } catch (error) {
       setFeedback(error instanceof Error ? error.message : "Could not save the document request.");
     }
@@ -68,43 +66,19 @@ function OpsWorkflowPanel({ applicationId, onOpenPage }: { applicationId: number
           {data.case.waiting_reason ? <p className="mt-1 text-xs font-semibold text-desk-muted">{data.case.waiting_reason}</p> : null}
         </div>
         {isOwner ? (
-          <button type="button" className="ledger-btn ledger-btn--outline" onClick={() => void releaseCase.mutateAsync(undefined).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not release this case."))}>Release case</button>
-        ) : ownerId === null ? (
-          <button type="button" className="ledger-btn ledger-btn--electric" onClick={() => void claimCase.mutateAsync(undefined).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not claim this case."))}>Claim case</button>
+          <button type="button" className="ledger-btn ledger-btn--outline" disabled={releaseCase.isPending} onClick={() => void releaseCase.mutateAsync(undefined).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not release this case."))}>Release case</button>
+        ) : ownerId === null && data.case.workflow_state === "ready" ? (
+          <button type="button" className="ledger-btn ledger-btn--electric" disabled={claimCase.isPending} onClick={() => void claimCase.mutateAsync(undefined).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not claim this case."))}>Claim case</button>
         ) : null}
-      </div>
-
-      <div>
-        <h3 className="text-sm font-bold text-desk-ink">Saved review checks</h3>
-        {data.changed_review_items > 0 ? <p role="status" className="mt-2 rounded-desk border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">{data.changed_review_items} saved check(s) no longer match the current evidence or checklist. Recheck them before recording an outcome.</p> : null}
-        <ul className="mt-2 divide-y divide-[color:var(--border)]">
-          {data.review_items.map((item) => (
-            <li key={item.check_key} className="flex flex-wrap items-center justify-between gap-3 py-3">
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-desk-ink">{titleFor(item.title)}</p>
-                {item.pages.length ? <button type="button" className="ledger-link text-xs" onClick={() => onOpenPage(item.pages[0])}>Open source page {item.pages[0]} →</button> : null}
-                {item.note ? <p className="text-xs text-desk-muted">{item.note}</p> : null}
-                {item.status ? <p className="text-xs font-semibold text-desk-indigo">Saved: {item.status}</p> : null}
-              </div>
-              {isOwner ? (
-                <div className="flex flex-wrap gap-2">
-                  {(["checked", "exception_confirmed", "needs_help"] as const).map((status) => (
-                    <button key={status} type="button" className={`ledger-filter-chip${item.status === status ? " is-active" : ""}`} disabled={saveCheck.isPending} onClick={() => void saveCheck.mutateAsync({ check_key: item.check_key, evidence_revision: item.evidence_revision, status }).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not save this check."))}>{status === "checked" ? "Checked" : status === "exception_confirmed" ? "Exception confirmed" : "Needs help"}</button>
-                  ))}
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-2">
           <h3 className="text-sm font-bold text-desk-ink">Request documents</h3>
-          <label className="block text-xs font-semibold text-desk-muted">Items, one per line<textarea className="ledger-input mt-1 min-h-20 w-full" value={requestedItems} onChange={(event) => setRequestedItems(event.target.value)} /></label>
+          <label className="block text-xs font-semibold text-desk-muted">Items, one per line<textarea ref={documentInput} className="ledger-input mt-1 min-h-20 w-full" value={requestedItems} onChange={(event) => setRequestedItems(event.target.value)} /></label>
           <label className="block text-xs font-semibold text-desk-muted">Message<textarea className="ledger-input mt-1 min-h-20 w-full" value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} /></label>
           <label className="block text-xs font-semibold text-desk-muted">Follow-up date<input className="ledger-input mt-1 w-full" type="date" value={followUpAt} onChange={(event) => setFollowUpAt(event.target.value)} /></label>
-          <button type="button" className="ledger-btn ledger-btn--electric" disabled={!isOwner || requestDocuments.isPending} onClick={() => void sendDocumentRequest()}>{requestDocuments.isPending ? "Saving…" : "Save request and wait"}</button>
+          <button type="button" className="ledger-btn ledger-btn--electric" disabled={!isOwner || requestDocuments.isPending || !requestedItems.trim() || !requestMessage.trim()} onClick={() => void sendDocumentRequest()}>{requestDocuments.isPending ? "Saving…" : "Save request and wait"}</button>
         </div>
         <div>
           <h3 className="text-sm font-bold text-desk-ink">Document follow-up</h3>
@@ -117,7 +91,7 @@ function OpsWorkflowPanel({ applicationId, onOpenPage }: { applicationId: number
               {data.document_request_items.filter((item) => item.request_id === request.id).map((item) => (
                 <div key={item.id} className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[color:var(--border)] pt-2 text-xs">
                   <span>{item.item} · {item.status}{item.uploaded_file_id ? ` · file ${item.uploaded_file_id}` : ""}</span>
-                  {request.status === "open" && isOwner ? <div className="flex gap-2"><input aria-label="Uploaded file ID" className="ledger-input !min-h-8 w-24" type="number" min="1" value={linkedFileId} onChange={(event) => setLinkedFileId(event.target.value)} placeholder="File ID" /><button type="button" className="ledger-link" onClick={() => void updateDocument.mutateAsync({ requestId: request.id, itemId: item.id, status: "received", uploadedFileId: linkedFileId ? Number(linkedFileId) : undefined }).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not update this item."))}>Received</button><button type="button" className="ledger-link" onClick={() => void updateDocument.mutateAsync({ requestId: request.id, itemId: item.id, status: "outstanding" }).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not update this item."))}>Still outstanding</button></div> : null}
+                  {request.status === "open" && isOwner ? <div className="flex gap-2"><input aria-label="Uploaded file ID" className="ledger-input !min-h-8 w-24" type="number" min="1" value={linkedFileIds[item.id] ?? ""} onChange={(event) => setLinkedFileIds((ids) => ({...ids, [item.id]: event.target.value}))} placeholder="File ID" /><button type="button" className="ledger-link" onClick={() => void updateDocument.mutateAsync({ requestId: request.id, itemId: item.id, status: "received", uploadedFileId: linkedFileIds[item.id] ? Number(linkedFileIds[item.id]) : undefined }).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not update this item."))}>Received</button><button type="button" className="ledger-link" onClick={() => void updateDocument.mutateAsync({ requestId: request.id, itemId: item.id, status: "outstanding" }).catch((error) => setFeedback(error instanceof Error ? error.message : "Could not update this item."))}>Still outstanding</button></div> : null}
                 </div>
               ))}
             </div>
@@ -130,7 +104,7 @@ function OpsWorkflowPanel({ applicationId, onOpenPage }: { applicationId: number
         <ul className="mt-2 space-y-1 text-xs text-desk-muted">{data.events.slice(0, 8).map((event) => <li key={event.id}>{event.actor_name || "System"} · {event.action.replace(/_/g, " ")} · {new Date(event.occurred_at).toLocaleString()}{event.reason ? ` · ${event.reason}` : ""}</li>)}</ul>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className="ledger-btn ledger-btn--outline" disabled={nextCase.isPending} onClick={() => void nextCase.mutateAsync(undefined).then((result) => { const nextId = (result as { application_id?: number | null }).application_id; if (nextId) window.location.assign(`/ops/applications/${nextId}`); else setFeedback("No other ready case is available."); })}>Review next</button>
+        <button type="button" className="ledger-btn ledger-btn--outline" disabled={nextCase.isPending} onClick={() => void nextCase.mutateAsync(undefined).then((result) => { const nextId = (result as { application_id?: number | null }).application_id; if (nextId) window.location.assign(`/ops/applications/${nextId}`); else setFeedback("No other ready case is available."); }).catch((e) => setFeedback(e instanceof Error ? e.message : "Could not open the next case."))}>Review next</button>
         {data.latest_decision ? <p className="text-sm font-semibold text-desk-muted">Latest outcome: {data.latest_decision.decision} · {data.latest_decision.decided_at ? new Date(data.latest_decision.decided_at).toLocaleString() : "time unknown"}</p> : null}
         {feedback ? <p role="status" className="text-sm text-desk-muted">{feedback}</p> : null}
       </div>
@@ -146,11 +120,22 @@ export default function OpsApplicationPage() {
   const ops = useOpsApplication(isValid ? applicationId : null);
   const status = useApplicationStatus(isValid ? applicationId : null);
   const [wizard, setWizard] = useState<WizardMode | null>(null);
-  const [resolvedCodes, setResolvedCodes] = useState<Set<string>>(() => new Set());
+  const paramsQuery = useSearchParams();
+  const requestedView = workView(paramsQuery.get("work"));
+  const [view, setView] = useState(requestedView);
+  useEffect(() => setView(requestedView), [requestedView]);
+  const workflow = useOpsWorkflow(isValid && !!ops.data && ops.data.status !== "processing" && ops.data.status !== "failed" ? applicationId : null);
+  const user = useCurrentUser();
+  const save = useSaveOpsCheck(applicationId);
+  const claim = useClaimOpsCase(applicationId);
+  const [feedback, setFeedback] = useState("");
+  const opener = useRef<HTMLElement | null>(null);
+  const [requestDraft, setRequestDraft] = useState<string | null>(null);
   const wasProcessing = useRef(false);
 
   const liveStatus = status.data?.status ?? ops.data?.status;
-  const processing = normalizeOpsStatus(liveStatus) === "processing";
+  const opsStatus = opsStatusSchema.parse(liveStatus);
+  const processing = opsStatus === "processing";
 
   useEffect(() => {
     if (processing) {
@@ -167,41 +152,39 @@ export default function OpsApplicationPage() {
   }, [liveStatus]);
 
   useEffect(() => {
-    setResolvedCodes(new Set());
+    setFeedback("");
+    setRequestDraft(null);
     setWizard(null);
   }, [applicationId]);
 
-  const findings = useMemo(() => takeTopFindings(ops.data?.top_findings ?? []), [ops.data?.top_findings]);
-  const openFindings = useMemo(
-    () => findings.filter((finding) => !resolvedCodes.has(finding.code)),
-    [findings, resolvedCodes],
-  );
-  const activeFinding = openFindings[0] ?? null;
-
-  const openWizardForFinding = (finding: OpsFinding) => {
-    const index = openFindings.findIndex((item) => item.code === finding.code);
-    setWizard({ kind: "finding", index: Math.max(0, index) });
+  const items = workflow.data?.review_items ?? [];
+  const selected = wizard?.kind === "check" ? items.find((item) => item.check_key === wizard.key) : undefined;
+  const owner = workflow.data?.case.owner_user_id;
+  const ready = workflow.data?.case.workflow_state === "ready";
+  const isOwner = ready && owner != null && owner === user.data?.id;
+  const openItem = (item: OpsReviewItem) => {
+    if (!wizard) opener.current = document.activeElement as HTMLElement;
+    setRequestDraft(null);
+    setFeedback("");
+    setWizard({ kind: "check", key: item.check_key });
   };
-
-  const markOk = (finding: OpsFinding) => {
-    setResolvedCodes((current) => {
-      const next = new Set(current);
-      next.add(finding.code);
-      return next;
-    });
-    setWizard((current) => {
-      if (!current || current.kind !== "finding") {
-        return current;
-      }
-      const remaining = openFindings.filter((item) => item.code !== finding.code);
-      if (remaining.length === 0) {
-        return null;
-      }
-      const nextIndex = Math.min(current.index, remaining.length - 1);
-      return { kind: "finding", index: nextIndex };
+  const closeViewer = () => {
+    setWizard(null);
+    requestAnimationFrame(() => {
+      const target = opener.current?.isConnected ? opener.current : document.getElementById("review-work-title");
+      target?.focus();
     });
   };
-
+  async function saveDecision(decision: CheckDecision, note: string) {
+    if (!selected || !isOwner) return;
+    try {
+      await save.mutateAsync({ check_key: selected.check_key, evidence_revision: selected.evidence_revision, status: decision, note });
+      setFeedback(locale === "hi" ? "जाँच सहेजी गई।" : "Review saved.");
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "Could not save the review.");
+      void workflow.refetch();
+    }
+  }
   if (!isValid) {
     return (
       <div className="mx-auto max-w-[1100px] space-y-4">
@@ -244,35 +227,32 @@ export default function OpsApplicationPage() {
   }
 
   const data = ops.data;
-  const opsStatus = normalizeOpsStatus(liveStatus);
   const statusPercentage = statusProgressPercentage(status.data);
   const percentage = statusPercentage ?? clampPercentage(data.processing.percentage);
   const failureReason = status.data?.job?.failure_reason ?? data.processing.failure_reason;
 
-  if (wizard) {
-    return (
-      <EvidenceWizard
-        application={data}
-        findings={findings}
-        mode={wizard}
-        resolvedCodes={resolvedCodes}
-        onClose={() => setWizard(null)}
-        onMarkOk={markOk}
-        onFlag={() => {
-          if (wizard.kind === "finding") {
-            const remaining = openFindings;
-            if (wizard.index < remaining.length - 1) {
-              setWizard({ kind: "finding", index: wizard.index + 1 });
-            }
-          }
+  let viewer = null;
+  if (wizard && (wizard.kind === "page" || selected)) {
+    const related = items.filter((i) => selected?.related_check_keys?.includes(i.check_key));
+    const next = items.find((i) => i.check_key !== selected?.check_key && belongsToView(i, view) && isOpenCheck(i));
+    viewer = (
+      <EvidenceWizard key={wizard.kind === "check" ? wizard.key : wizard.page}
+        applicationId={applicationId} mode={wizard} item={selected} files={workflow.data?.source_files ?? []}
+        isOwner={isOwner} saving={save.isPending || claim.isPending} feedback={feedback} onClose={closeViewer}
+        onRequest={() => {
+          if (!selected) return;
+          setRequestDraft([selected.document, selected.person].filter(Boolean).join(" · ") || (locale === "hi" ? "आवश्यक दस्तावेज़" : "Required document"));
+          setWizard(null);
         }}
-        onChangeIndex={(index) => setWizard({ kind: "finding", index })}
+        onSave={saveDecision} onOpenItem={openItem} related={related} next={next}
+        onClaim={ready && owner === null ? () => void claim.mutateAsync(undefined).catch((e) => setFeedback(e instanceof Error ? e.message : "Could not claim case.")) : undefined}
       />
     );
   }
 
-  return (
-    <div className="mx-auto max-w-[1180px] space-y-4 ledger-animate-in">
+  return (<>
+    {viewer}
+    <div hidden={Boolean(viewer)} className="mx-auto max-w-[1180px] space-y-4">
       <div className="ledger-surface flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="min-w-0">
           <Link href="/ops" className="ledger-link text-sm">
@@ -299,7 +279,7 @@ export default function OpsApplicationPage() {
           >
             {t(locale, `ops.review.status.${opsStatus}`)}
           </LedgerStamp>
-          <button type="button" onClick={() => void ops.refetch()} className="ledger-btn ledger-btn--outline !min-h-[36px] !px-3 !text-xs">
+          <button type="button" onClick={() => { void ops.refetch(); if (workflow.data) void workflow.refetch(); }} className="ledger-btn ledger-btn--outline !min-h-[36px] !px-3 !text-xs">
             {t(locale, "ops.review.refresh")}
           </button>
         </div>
@@ -333,82 +313,25 @@ export default function OpsApplicationPage() {
         </p>
       ) : null}
 
-      {opsStatus === "needs_review" && activeFinding ? (
-        <section className="ledger-hero px-5 py-5" aria-label={t(locale, "ops.review.nextAction")}>
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[color:var(--electric)]">
-                {t(locale, "ops.review.nextAction")}
-              </p>
-              <h2 className="mt-2 font-display text-[28px] font-semibold text-[color:var(--hero-text)]">
-                {pickText(activeFinding.title, locale)}
-              </h2>
-              <p className="mt-2 text-sm text-[color:var(--hero-muted)]">
-                {activeFinding.severity} · {t(locale, "ops.evidence.pageOf")}{" "}
-                {activeFinding.pages[0] ?? activeFinding.evidence?.page ?? "—"} ·{" "}
-                {opsFindingExplanation(activeFinding, locale)}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="text-right">
-                <p className="font-display text-4xl font-semibold text-[color:var(--hero-text)]">{openFindings.length}</p>
-                <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[color:var(--hero-muted)]">
-                  {t(locale, "ops.review.openStamp")}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="ledger-btn ledger-btn--ghost"
-                onClick={() => openWizardForFinding(activeFinding)}
-              >
-                {t(locale, "ops.review.openEvidence")}
-              </button>
-              <button type="button" className="ledger-btn ledger-btn--electric" onClick={() => markOk(activeFinding)}>
-                {t(locale, "ops.review.markOk")}
-              </button>
-            </div>
-          </div>
+      {opsStatus !== "processing" && opsStatus !== "failed" && (
+        <section className="ledger-surface space-y-3 p-5 text-desk-ink" aria-labelledby="ops-summary-heading" lang={locale}>
+          <h2 id="ops-summary-heading" className="font-display text-[22px] font-semibold">
+            {t(locale, "ops.review.summaryHeading")}
+          </h2>
+          <ReviewNarrative text={pickText(data.summary, locale)} moreLabel={t(locale, "ops.review.readSummary")} />
         </section>
-      ) : null}
+      )}
 
-      {opsStatus === "clean" || (opsStatus === "needs_review" && openFindings.length === 0) ? (
-        <section className="ledger-hero px-5 py-4">
-          <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[color:var(--electric)]">
-            {t(locale, "ops.review.readyToClose")}
-          </p>
-          <p className="mt-2 text-sm text-[color:var(--hero-muted)]">{t(locale, "ops.review.readyDetail")}</p>
-        </section>
-      ) : null}
-
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(300px,.85fr)]">
-        <section aria-labelledby="ops-findings-heading" className="space-y-3">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-desk-danger">
-                {t(locale, "ops.review.starOfReview")}
-              </p>
-              <h2 id="ops-findings-heading" className="font-display text-[28px] font-semibold text-desk-ink">
-                {t(locale, "ops.review.findings")}
-              </h2>
-            </div>
-            <LedgerStamp tone="danger">
-              {openFindings.length} {t(locale, "ops.review.openStamp")}
-            </LedgerStamp>
-          </div>
-          <div className="rounded-desk border border-[color:var(--border)] bg-[color:var(--surface)] p-3 ledger-rail-danger">
-            <FindingsList
-              findings={findings}
-              activeCode={activeFinding?.code ?? null}
-              resolvedCodes={resolvedCodes}
-              onOpenEvidence={(finding) => openWizardForFinding(finding)}
-            />
-          </div>
-          <PagesToVerifyChips
-            rows={data.pages_to_verify}
-            onOpenPage={(page) => setWizard({ kind: "page", page })}
-          />
-        </section>
-
+      {opsStatus !== "processing" && opsStatus !== "failed" && <>
+        {feedback && <p role="status" className="text-sm text-desk-muted">{feedback}</p>}
+        {workflow.data && workflow.data.changed_review_items > 0 && <p role="status" className="ledger-surface p-3 text-sm">{locale === "hi" ? "पुराने निर्णयों के साक्ष्य बदल गए हैं। दोबारा जाँचें।" : "Some earlier decisions apply to different evidence. Review the current open checks."}</p>}
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(280px,.85fr)]">
+          {workflow.data ? <FindingsList items={items} view={view} onOpen={openItem} onView={(value) => {
+            setView(value);
+            const url = new URL(window.location.href);
+            url.searchParams.set("work", value);
+            window.history.replaceState(null, "", url);
+          }} /> : workflow.isError ? <div role="alert" className="ledger-surface p-4"><p>{locale === "hi" ? "जाँच लोड नहीं हुई।" : "Review checks could not be loaded."}</p><button type="button" className="ledger-link" onClick={() => void workflow.refetch()}>{t(locale, "ops.common.retry")}</button></div> : <LoadingMessage message={t(locale, "ops.review.loading")} />}
         <OpsChecklist
           rows={data.checklist.rows}
           applicationId={applicationId}
@@ -417,12 +340,12 @@ export default function OpsApplicationPage() {
             missing: data.checklist.missing,
             not_checked: data.checklist.not_checked,
           }}
-          summary={pickText(data.summary, locale)}
           onOpenPage={(page) => setWizard({ kind: "page", page })}
         />
       </div>
 
-      <OpsWorkflowPanel applicationId={applicationId} onOpenPage={(page) => setWizard({ kind: "page", page })} />
+      <OpsWorkflowPanel applicationId={applicationId} draft={requestDraft} />
+      </>}
     </div>
-  );
+  </>);
 }

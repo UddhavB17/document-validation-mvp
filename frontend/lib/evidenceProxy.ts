@@ -31,7 +31,7 @@ export const EVIDENCE_HIGHLIGHT_MAX_LENGTH = 1000;
 export const EVIDENCE_DPI_MIN = 72;
 export const EVIDENCE_DPI_MAX = 288;
 
-export type EvidenceKind = "source-pdf" | "source-page" | "ocr-json";
+export type EvidenceKind = "source-document" | "source-pdf" | "source-page" | "ocr-json";
 
 export interface EvidenceTarget {
   kind: EvidenceKind;
@@ -86,7 +86,7 @@ export function parseEvidenceProxyPath(pathSegments: readonly string[]): Evidenc
     }
     return { kind: leaf, applicationId };
   }
-  if (leaf === "source-page") {
+  if (leaf === "source-page" || leaf === "source-document") {
     if (pathSegments.length !== 5) {
       return null;
     }
@@ -141,8 +141,8 @@ export function parseEvidenceProxyRequest(
 /** Backend path (with allowlisted query string) for a validated request. */
 export function evidenceBackendPath(request: ParsedEvidenceRequest): string {
   const base =
-    request.kind === "source-page"
-      ? `/review/applications/${request.applicationId}/source-page/${request.pageNumber}`
+    (request.kind === "source-page" || request.kind === "source-document")
+      ? `/review/applications/${request.applicationId}/${request.kind}/${request.pageNumber}`
       : `/review/applications/${request.applicationId}/${request.kind}`;
   if (request.kind !== "source-page") {
     return base;
@@ -182,6 +182,10 @@ export function evidenceProxyPdfUrl(applicationId: number, pageNumber?: number):
   return typeof pageNumber === "number" && Number.isFinite(pageNumber)
     ? `${base}#page=${pageNumber}&zoom=page-width`
     : base;
+}
+
+export function evidenceProxyDocumentUrl(applicationId: number, mergedPage: number, memberPage: number): string {
+  return `${EVIDENCE_PROXY_PREFIX}/review/applications/${applicationId}/source-document/${mergedPage}#page=${memberPage}&zoom=page-width`;
 }
 
 export function evidenceProxyPageImageUrl(

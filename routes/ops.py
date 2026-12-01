@@ -10,11 +10,11 @@ from pydantic import BaseModel, Field
 
 from services.auth.dependencies import CurrentUser, get_current_user, require_role
 from services.ops_workflow import (
-    check_items,
     claim,
     create_document_request,
     reassign,
     release,
+    review_items,
     review_next,
     save_check,
     tat_metrics,
@@ -66,11 +66,9 @@ class ReassignBody(BaseModel):
 def get_ops_workflow(
     application_id: int, user: CurrentUser = Depends(get_current_user)
 ) -> dict[str, Any]:
-    from services.ops_presentation import build_ops_payload
-
     try:
         detail = workflow_detail(application_id, user.id)
-        current_checks = check_items(build_ops_payload(application_id))
+        current_checks, detail["source_files"] = review_items(application_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="Application not found")
     saved = {item["check_key"]: item for item in detail["checks"]}
@@ -84,6 +82,7 @@ def get_ops_workflow(
             item["status"] = prior["status"]
             item["note"] = prior["note"]
             item["updated_at"] = prior["updated_at"]
+            item["actor_name"] = prior["actor_name"]
         else:
             item["status"] = None
             item["note"] = None
@@ -136,8 +135,6 @@ def reassign_ops_case(
 def save_ops_check(
     application_id: int, payload: ReviewCheckRequest, user: CurrentUser = Depends(get_current_user)
 ) -> dict[str, Any]:
-    from services.ops_presentation import build_ops_payload
-
     try:
         result = save_check(
             application_id,
@@ -146,7 +143,6 @@ def save_ops_check(
             payload.evidence_revision,
             payload.status,
             payload.note,
-            build_ops_payload(application_id),
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Application not found")
@@ -215,7 +211,9 @@ def get_ops_worklist(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     view: str = Query("all", pattern="^(all|ready|mine|waiting|completed|processing)$"),
+    search: str = Query("", max_length=200),
+    validation_status: str | None = Query(None, pattern="^(needs_review|processing|clean|failed)$"),
     user: CurrentUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Return operations worklist rows (no technical fields)."""
-    return build_worklist(None, user.id, view, limit, offset)
+    return build_worklist(None, user.id, view, limit, offset, search=search, validation_status=validation_status)

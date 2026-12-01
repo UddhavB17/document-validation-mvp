@@ -77,7 +77,6 @@ export function EvidenceViewerModal({
   const ocrText = typeof activePageData?.ocr_text === "string" ? activePageData.ocr_text.trim() : "";
   const ocrIsTruncated = ocrText.length > MAX_OCR_PREVIEW;
   const visibleOcrText = showFullOcr ? ocrText : ocrText.slice(0, MAX_OCR_PREVIEW);
-  const adjacentPage = renderedPage !== null && pages.length > 1 ? pages[activeIndex + 1] ?? pages[activeIndex - 1] : undefined;
   const imageHighlight = String(selectedEvidence.anomaly.found_value || selectedEvidence.anomaly.expected_value || "").slice(0, 160);
   const evidenceReady = hasPageEvidence ? imageReady : fileLevelDetailsReady;
   // ws-e: bbox overlay from evidence_json when present (PDF text search stays

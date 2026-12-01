@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -141,6 +142,58 @@ def test_google_provider_uses_one_api_ocr_and_no_local_ocr(
     assert "_processing_error" not in pages[0]["extracted_fields"]
 
 
+@pytest.mark.parametrize(
+    "embedded", [True, False], ids=["split-pdf-header", "ground-truth-fallback"]
+)
+def test_graviton_report_compares_evidence_after_the_reference(tmp_path, monkeypatch, embedded):
+    import fitz
+
+    from services.pipeline.input_preparation import _extract_pdf_text
+    from services.pipeline.verification import _graviton_reference, _run_document_verification
+
+    record = {
+        "application_id": 42,
+        "applicant_name": "Priya Sharma",
+        "father_name": "Arun Sharma",
+        "date_of_birth": "1988-10-09",
+        "aadhaar_number": "123456789012",
+        "pan_number": "TSTAA0001T",
+        "phone_number": "9876543210",
+        "address": "14 Market Road Delhi",
+        "pin_code": "110001",
+        "loan_amount": "450000",
+        "loan_type": "LAP",
+    }
+    path = tmp_path / "reference.pdf"
+    header = ["{", json.dumps(record, indent=2)[1:]] if embedded else ['{"loan_id": "test"}']
+    with fitz.open() as doc:
+        for text in [*header, "PAN Card TSTAA0009T"]:
+            doc.new_page().insert_text((60, 60), text)
+        doc.save(path)
+
+    digital, header_pages = _extract_pdf_text(path, header_page_count=3)
+    assert 1 not in digital  # Even a one-character JSON fragment must survive for verification.
+    reference = _graviton_reference(header_pages, {} if embedded else record)
+    assert reference is not None
+    assert reference[1] == (2 if embedded else None)
+    pages = [
+        {"page_number": number, "document_type": "DB Data", "extracted_fields": record}
+        for number in range(1, len(header) + 1)
+    ]
+    pages.append(
+        {
+            "page_number": len(header) + 1,
+            "document_type": "PAN",
+            "extracted_fields": {**record, "pan_number": "TSTAA0009T"},
+        }
+    )
+    monkeypatch.setattr("services.pipeline.verification.log_action", lambda *_args: None)
+    monkeypatch.setenv("ENABLE_LLM_FIELD_VERIFIER", "false")
+    report = _run_document_verification(42, pages, *reference)
+    assert report.total_fields_checked == 8
+    assert report.failed_fields == ["pan_number"]
+
+
 @pytest.mark.parametrize("mapped", [False, True], ids=["digital-reference", "mapped-reference"])
 def test_run_pipeline_persists_results(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mapped: bool
@@ -150,6 +203,13 @@ def test_run_pipeline_persists_results(
     output_dir = tmp_path / "processed"
     monkeypatch.setattr(db, "DATABASE_PATH", db_path)
     _create_application_pdf(pdf_path)
+
+    def unexpected_graviton_check(*_args):
+        pytest.fail("Graviton verification ran without a valid Graviton reference")
+
+    monkeypatch.setattr(
+        "services.pipeline.orchestrator._run_document_verification", unexpected_graviton_check
+    )
 
     init_db()
     with get_connection() as connection:
@@ -210,6 +270,7 @@ def test_run_pipeline_persists_results(
     )
 
     assert result["pipeline_status"] == "completed"
+    assert result["verification_report"] is None
     assert result["total_pages"] == 1
     assert result["digital_pages"] == 1
     assert result["final_status"] in {"CLEAN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}

@@ -28,7 +28,7 @@ from services.pipeline.finalization import _finalize_pipeline_result
 from services.pipeline.input_preparation import (
     _build_unsupported_page_records,
     _checklist_processing_metadata,
-    _extract_digital_text_by_page,
+    _extract_pdf_text,
     _mapped_ground_truth,
 )
 from services.pipeline.page_processing import _build_page_records
@@ -41,6 +41,7 @@ from services.pipeline.persistence import (
     _update_uploaded_file_counts,
 )
 from services.pipeline.verification import (
+    _graviton_reference,
     _run_document_verification,
     _stamp_pages_from_document_index,
 )
@@ -131,7 +132,9 @@ def _run_pipeline_impl(
         resume=resume,
     )
     update_stage(application_id, "extracting_digital_text", "Extracting digital text")
-    digital_text_by_page = _extract_digital_text_by_page(pdf_path)
+    digital_text_by_page, header_pages = _extract_pdf_text(
+        pdf_path, header_page_count=3 if mapped_manifest is None else 0
+    )
     if mapped_manifest is not None:
         ground_truth = _mapped_ground_truth(mapped_manifest, system_data)
         if system_data is not None:
@@ -244,6 +247,7 @@ def _run_pipeline_impl(
     assign_page_owners(
         pages, {**(ground_truth or {}), **(system_data or {}), **(mapped_manifest or {})}
     )
+    verification_report = None
     if mapped_manifest is not None:
         automatic_index: dict[str, Any] | None = None
         if not (mapped_manifest.get("documents") or []):
@@ -280,15 +284,12 @@ def _run_pipeline_impl(
             ]
             mapped_result["automatic_document_index"] = automatic_index["documents"]
             mapped_result["unclassified_pages"] = automatic_index["unclassified_pages"]
-        verification_report = None
-    else:
+    elif reference := _graviton_reference(header_pages, ground_truth):
         cooperate(job_id, application_id)
         update_stage(
             application_id, "verifying_documents", "Comparing OCR fields with Graviton data"
         )
-        verification_report, _document_page_numbers = _run_document_verification(
-            pdf_path, application_id, pages, ground_truth
-        )
+        verification_report = _run_document_verification(application_id, pages, *reference)
     cooperate(job_id, application_id)
     update_stage(application_id, "persisting_outputs", "Saving extracted data")
     _save_pages(application_id, pages)

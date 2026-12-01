@@ -117,13 +117,6 @@ def _is_legal_clearance_evidence(page: dict[str, Any], expected_type: str) -> bo
     return has_title_signal and has_positive_title_signal
 
 
-def is_exact_confident_document_match(page: dict[str, Any], document_type: str) -> bool:
-    """Return True only for exact document-type matches."""
-    if page.get("document_type") != document_type:
-        return False
-    return _meets_confidence_threshold(page)
-
-
 def confident_pages_for_types(
     pages: list[dict[str, Any]], document_types: list[str]
 ) -> list[dict[str, Any]]:

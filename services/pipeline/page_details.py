@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
@@ -11,6 +10,7 @@ from services.field_extractor import extract_fields
 from services.job_control import mark_checkpoint
 from services.pipeline.persistence import _save_page_checkpoint
 from services.progress_tracker import record_page_completed
+from services.text_extractor import extract_json_object
 
 
 def _extract_fields_with_layout(
@@ -55,7 +55,7 @@ def _record_completed_page_event(
 
 
 def _build_db_data_fields(*, page_number: int, text: str) -> dict[str, Any]:
-    payload = _extract_json_payload(text)
+    payload = extract_json_object(text)
     fields: dict[str, Any] = {
         "content_category": "db_data",
         "db_data_page": True,
@@ -80,24 +80,7 @@ def _is_starting_json_db_page(*, page_number: int, text: str) -> bool:
     """Return True only for opening digital pages that contain parseable JSON."""
     if page_number > 3:
         return False
-    return bool(_extract_json_payload(text))
-
-
-def _extract_json_payload(text: str) -> dict[str, Any]:
-    stripped = str(text or "").strip()
-    if not stripped:
-        return {}
-    decoder = json.JSONDecoder()
-    for index, char in enumerate(stripped):
-        if char != "{":
-            continue
-        try:
-            payload, _end = decoder.raw_decode(stripped[index:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(payload, dict):
-            return payload
-    return {}
+    return bool(extract_json_object(text))
 
 
 def _apply_llm_extraction_fallback(

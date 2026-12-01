@@ -469,29 +469,6 @@ def request_control(application_id: int, action: ControlAction) -> dict[str, Any
     return {"application_id": application_id, "job_id": int(job["id"]), "status": next_status}
 
 
-def restart_job(application_id: int) -> dict[str, Any]:
-    """Reset the latest job for a fresh run: attempt=0, queued, no failure reason."""
-    now = _utc_now_iso()
-    with get_connection() as connection:
-        job = connection.execute(
-            "SELECT * FROM pipeline_jobs WHERE application_id = ? ORDER BY id DESC LIMIT 1",
-            (application_id,),
-        ).fetchone()
-        if job is None:
-            raise JobControlError("No pipeline job exists for this application")
-        connection.execute(
-            """
-            UPDATE pipeline_jobs
-            SET status = 'queued', control_state = 'running', attempt = 0,
-                failure_reason = NULL, error = NULL, next_run_at = NULL,
-                control_requested_at = ?, heartbeat_at = ?
-            WHERE id = ?
-            """,
-            (now, now, job["id"]),
-        )
-    return {"application_id": application_id, "job_id": int(job["id"]), "status": "queued"}
-
-
 def cooperate(job_id: int | None, application_id: int) -> None:
     """Heartbeat and honor pause/cancel requests between expensive operations."""
     if job_id is None:

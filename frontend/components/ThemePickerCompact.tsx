@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_THEME, THEME_OPTIONS, useTheme, type DeskTheme } from "@/lib/theme";
+import { DEFAULT_THEME, THEME_OPTIONS, useTheme } from "@/lib/theme";
 
 export function ThemePickerCompact({ label = "Desk theme" }: { label?: string }) {
   const { theme, setTheme } = useTheme();

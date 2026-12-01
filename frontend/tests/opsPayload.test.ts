@@ -3,9 +3,29 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { anomalySchema, opsApplicationSchema } from "../lib/api";
+import { anomalySchema, fetchOpsTATWorklist, opsApplicationSchema } from "../lib/api";
 
 const fixturesDir = join(process.cwd(), "tests", "fixtures");
+
+test("queue requests preserve paging and literal search text and return remaining work by action", async (context) => {
+  const counts = { evidence: 2, internal: 3, documents: 1 };
+  const row = {
+    application_id: 12, status: "needs_review", workflow_state: "ready",
+    findings_count: 75, remaining_counts: counts, owner_user_id: null, next_action: "Claim and review",
+  };
+  const request = context.mock.method(globalThis, "fetch", async (url: string) => {
+    const params = new URL(url).searchParams;
+    assert.equal(params.get("offset"), "10");
+    assert.equal(params.get("limit"), "10");
+    assert.equal(params.get("search"), "A & B/01");
+    assert.equal(params.get("validation_status"), "needs_review");
+    assert.equal(params.get("view"), "mine");
+    return Response.json({ applications: [row], total: 11, limit: 10, offset: 10, view: "mine" });
+  });
+  const result = await fetchOpsTATWorklist("mine", 10, 10, "A & B/01", "needs_review");
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(result.applications[0]?.remaining_counts, counts);
+});
 
 test("ops payload schema parses the section-5 fixture", () => {
   const raw = JSON.parse(readFileSync(join(fixturesDir, "ops-application.json"), "utf-8")) as unknown;

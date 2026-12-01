@@ -1,231 +1,303 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-
+import { useEffect, useRef, useState } from "react";
 import { EvidencePageImage } from "@/components/evidence/EvidencePageImage";
-import { api, type OpsApplication, type OpsFinding } from "@/lib/api";
+import { api, type OpsReviewItem } from "@/lib/api";
+import { evidenceProxyDocumentUrl } from "@/lib/evidenceProxy";
 import { t, useLocale } from "@/lib/i18n";
-
 import { bboxToStyle, severityBoxClass } from "./bbox";
-import { LedgerStamp } from "./LedgerStamp";
-import { opsFindingExplanation, pickText } from "./opsUtils";
+import { type CheckDecision, itemTitle, workLabel } from "./reviewWork";
 
-export type WizardMode =
-  | { kind: "finding"; index: number }
-  | { kind: "page"; page: number };
+export type WizardMode = { kind: "check"; key: string } | { kind: "page"; page: number };
 
-export function EvidenceWizard({
-  application,
-  findings,
-  mode,
-  resolvedCodes,
-  onClose,
-  onMarkOk,
-  onFlag,
-  onChangeIndex,
-}: {
-  application: OpsApplication;
-  findings: OpsFinding[];
-  mode: WizardMode;
-  resolvedCodes: Set<string>;
-  onClose: () => void;
-  onMarkOk: (finding: OpsFinding) => void;
-  onFlag: () => void;
-  onChangeIndex: (index: number) => void;
-}) {
+export function EvidenceWizard(
+  {
+    applicationId,
+    mode,
+    item,
+    files,
+    isOwner,
+    saving,
+    feedback,
+    onClose,
+    onSave,
+    onClaim,
+    related,
+    next,
+    onOpenItem,
+    onRequest,
+  }: {
+    applicationId: number;
+    mode: WizardMode;
+    item?: OpsReviewItem;
+    files: string[];
+    isOwner: boolean;
+    saving: boolean;
+    feedback: string;
+    onClose: () => void;
+    onSave: (status: CheckDecision, note: string) => void;
+    onClaim?: () => void;
+    related: OpsReviewItem[];
+    next?: OpsReviewItem;
+    onRequest: () => void;
+    onOpenItem: (item: OpsReviewItem) => void;
+  },
+) {
   const { locale } = useLocale();
-  const [imageError, setImageError] = useState(false);
-
-  const openFindings = useMemo(
-    () => findings.filter((finding) => !resolvedCodes.has(finding.code)),
-    [findings, resolvedCodes],
-  );
-
-  const isPageOnly = mode.kind === "page";
-  const currentIndex = mode.kind === "finding" ? Math.min(Math.max(0, mode.index), Math.max(0, openFindings.length - 1)) : 0;
-  const finding = !isPageOnly && openFindings.length > 0 ? openFindings[currentIndex] : null;
-  const page =
-    mode.kind === "page"
-      ? mode.page
-      : finding?.pages[0] ?? finding?.evidence?.page ?? 1;
-  const total = isPageOnly ? 1 : Math.max(openFindings.length, 1);
-  const step = isPageOnly ? 1 : currentIndex + 1;
-  const bbox = finding?.evidence?.bbox && finding.evidence.page === page ? finding.evidence.bbox : null;
-  const boxStyle = bbox ? bboxToStyle(bbox) : null;
-  const isLast = !isPageOnly && currentIndex >= openFindings.length - 1;
-
+  const hi = locale === "hi";
+  const [selected, setSelected] = useState<number | null>(null);
+  const [note, setNote] = useState(item?.note ?? "");
+  const [failedPage, setFailedPage] = useState<number | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pages = item?.pages ?? [];
+  const page = mode.kind === "page" ? mode.page : selected ?? item?.evidence?.page ?? pages[0];
+  const source = item?.sources?.find((row) => row.page === page);
+  const box = item?.evidence?.page === page && item?.evidence?.bbox ? bboxToStyle(item.evidence.bbox) : null;
+  const title = item ? itemTitle(item, locale) : t(locale, "ops.evidence.pageOf") + " " + page;
   useEffect(() => {
-    setImageError(false);
-  }, [page, application.application_id]);
-
+    heading.current?.focus();
+  }, []);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
+    const handle = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) onClose();
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    document.addEventListener("keydown", handle);
+    return () => document.removeEventListener("keydown", handle);
+  }, [onClose, saving]);
 
   return (
-    <div className="mx-auto flex max-w-[1100px] flex-col gap-4 ledger-animate-in">
-      <div className="flex flex-wrap items-center justify-between gap-3 ledger-surface px-4 py-3">
-        <div className="min-w-0">
-          <button type="button" className="ledger-link text-sm" onClick={onClose}>
-            ← {t(locale, "ops.evidence.backToCase")}
-          </button>
-          <h1 className="mt-1 font-display text-[28px] font-semibold text-desk-ink">
-            {application.applicant_name || t(locale, "ops.common.unknown")}
-          </h1>
-          <p className="mt-0.5 font-mono text-xs text-desk-muted">
-            {application.loan_id || t(locale, "ops.common.unknown")}
+    <section className="mx-auto max-w-[1024px] space-y-4">
+      <button type="button" className="ledger-link" disabled={saving} onClick={onClose}>
+        ← {t(locale, "ops.evidence.backToCase")}
+      </button>
+      <div className="ledger-surface space-y-3 p-4 sm:p-6">
+        {item?.category && (
+          <p className="text-xs font-bold text-desk-indigo">{workLabel(item.category, locale)}</p>
+        )}
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          className="break-words font-display text-3xl font-semibold text-desk-ink"
+        >
+          {title}
+        </h1>
+        {item?.detail?.[locale] && (
+          <p className="max-w-prose whitespace-pre-line break-words text-sm text-desk-muted">
+            {item.detail[locale]}
           </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <LedgerStamp tone="warn">{t(locale, "ops.review.status.needs_review")}</LedgerStamp>
-          <LedgerStamp tone="danger">
-            {openFindings.length} {t(locale, "ops.review.openStamp")}
-          </LedgerStamp>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-mono text-xs font-bold uppercase tracking-[0.1em] text-desk-muted">
-          {t(locale, "ops.evidence.problemOf")} {step} {t(locale, "ops.evidence.of")} {total}
-        </p>
-        <p className="text-xs text-desk-faint">{t(locale, "ops.evidence.hint")}</p>
-      </div>
-      <div className="flex gap-1.5" aria-hidden="true">
-        {Array.from({ length: total }, (_, index) => {
-          const done = !isPageOnly && index < currentIndex;
-          const current = index === currentIndex || (isPageOnly && index === 0);
-          return (
-            <div
-              key={index}
-              className="h-1.5 flex-1 rounded-full"
-              style={{
-                background: done
-                  ? "var(--success)"
-                  : current
-                    ? "var(--electric)"
-                    : "var(--paper-deep)",
-              }}
-            />
-          );
-        })}
-      </div>
-
-      <section className="ledger-surface overflow-hidden">
-        <div className="border-b border-[color:var(--border)] bg-[color:var(--surface-muted)] px-5 py-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <p className="ledger-kicker">{t(locale, "ops.evidence.problemKicker")}</p>
-            <div className="flex flex-wrap gap-2">
-              {finding ? <LedgerStamp tone={finding.severity === "HIGH" ? "danger" : "warn"}>{finding.severity}</LedgerStamp> : null}
-              <LedgerStamp tone="ink">
-                {t(locale, "ops.evidence.pageOf")} {page}
-              </LedgerStamp>
-            </div>
+        )}
+        {item?.ai_detail?.[locale] && (locale !== "hi" || item.ai_detail.hi !== item.ai_detail.en) && (
+          <div className="rounded-desk border-l-2 border-[color:var(--electric)] px-3 text-sm">
+            <strong>{hi ? "एआई समीक्षा" : "AI review"}</strong>
+            <p className="whitespace-pre-line break-words">{item.ai_detail[locale]}</p>
           </div>
-          <h2 className="mt-3 font-display text-[30px] font-semibold tracking-[-0.03em] text-desk-ink">
-            {finding
-              ? pickText(finding.title, locale)
-              : `${t(locale, "ops.evidence.pageOf")} ${page}`}
-          </h2>
-          <p className="mt-2 text-sm text-desk-muted">
-            {finding ? opsFindingExplanation(finding, locale) : t(locale, "ops.review.pagesToVerify")}
-          </p>
-          <a
-            className="ledger-link mt-3 inline-flex text-sm"
-            href={api.sourcePdfUrl(application.application_id, page)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            {t(locale, "ops.evidence.openPdf")}
-          </a>
-        </div>
-
-        <div className="bg-[color:var(--paper-deep)] px-4 py-6">
-          {boxStyle === null && finding ? (
-            <p role="note" className="mb-3 rounded-md border border-[color:var(--warning)] bg-[color:var(--warning-muted)] px-3 py-2 text-xs font-semibold text-desk-warn">
-              {t(locale, "ops.evidence.noBox")}
-            </p>
-          ) : null}
-          {imageError ? (
-            <p role="alert" className="mx-auto max-w-md rounded-desk border border-[color:var(--danger)] bg-[color:var(--danger-muted)] p-6 text-center text-sm font-semibold text-desk-danger">
-              {t(locale, "ops.review.loadError")}
-            </p>
-          ) : (
-            <div className="relative mx-auto w-fit max-w-full">
-              <EvidencePageImage
-                key={`${application.application_id}-${page}`}
-                applicationId={application.application_id}
-                pageNumber={page}
-                alt={`${t(locale, "ops.evidence.pageOf")} ${page}`}
-                onError={() => setImageError(true)}
-                className="h-auto max-w-full rounded-sm border border-[color:var(--border)] bg-white shadow-lift"
-              />
-              {boxStyle ? (
-                <div
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute rounded-[2px] border-[3px] p-1 ${severityBoxClass(finding?.severity)}`}
-                  style={boxStyle}
-                >
-                  <span className="absolute -top-6 left-0 rounded-sm bg-[color:var(--danger)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wide text-white">
-                    {t(locale, "ops.evidence.extracted")}
-                  </span>
+        )}
+        {item?.next_action?.[locale] && (
+          <p className="text-sm font-semibold text-desk-ink">{item.next_action[locale]}</p>
+        )}
+        {item && (item.expected || item.found) && (
+          <dl className="grid gap-3 rounded-desk bg-[color:var(--surface-muted)] p-3 text-sm sm:grid-cols-2">
+            {[[hi ? "अपेक्षित मान" : "Expected value", item.expected], [
+              hi ? "दस्तावेज़ में" : "In the document",
+              item.found,
+            ]].map(([label, value]) =>
+              value && (
+                <div key={label}>
+                  <dt className="text-xs text-desk-muted">{label}</dt>
+                  <dd className="break-words font-semibold">{value}</dd>
                 </div>
-              ) : null}
+              )
+            )}
+          </dl>
+        )}
+        {page
+          ? (
+            <div className="flex flex-wrap items-center gap-3 border-t border-[color:var(--border)] pt-3 text-sm">
+              {pages.length > 1 && (
+                <label>
+                  {hi ? "साक्ष्य पृष्ठ" : "Evidence page"}{" "}
+                  <select
+                    className="ledger-input"
+                    value={page}
+                    onChange={(event) => setSelected(Number(event.target.value))}
+                  >
+                    {pages.map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </label>
+              )}
+              {source && (
+                <span className="min-w-0 break-all">
+                  {source.filename} · {t(locale, "ops.evidence.pageOf")} {source.source_page}
+                </span>
+              )}
+              {source?.source_document_id && (
+                <a
+                  className="ledger-link"
+                  href={evidenceProxyDocumentUrl(applicationId, page, source.source_page)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {hi ? "मूल दस्तावेज़ खोलें" : "Open source document"} ↗
+                </a>
+              )}
+              <a
+                className="ledger-link"
+                href={api.sourcePdfUrl(applicationId, page)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {hi ? "पूरी फ़ाइल खोलें" : "Open full file"} · {t(locale, "ops.evidence.pageOf")} {page} ↗
+              </a>
+            </div>
+          )
+          : (
+            <div className="rounded-desk bg-[color:var(--surface-muted)] p-3 text-sm">
+              <p>{hi ? "इस जाँच के लिए कोई पृष्ठ दर्ज नहीं है।" : "No source page was cited for this check."}</p>
+              {files.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer font-semibold">
+                    {hi ? "जमा की गई फ़ाइलें" : "Submitted files"} ({files.length})
+                  </summary>
+                  <ul className="mt-2 max-h-60 list-disc space-y-1 overflow-auto pl-5">
+                    {files.map((file, i) => <li className="break-all" key={i}>{file}</li>)}
+                  </ul>
+                </details>
+              )}
             </div>
           )}
-          {finding?.evidence?.text ? (
-            <p className="mx-auto mt-4 max-w-2xl rounded-md border border-[color:var(--danger)] bg-[color:var(--danger-muted)] px-3 py-2 text-sm text-desk-danger">
-              {finding.evidence.text}
+      </div>
+      {item && (
+        <div className="ledger-surface space-y-3 p-4">
+          {item.status && (
+            <p className="text-sm font-semibold">
+              {workLabel(item.status as CheckDecision, locale)}
+              {item.actor_name ? " · " + item.actor_name : ""}
+              {item.updated_at
+                ? " · " + new Date(item.updated_at).toLocaleString(hi ? "hi-IN" : "en-IN")
+                : ""}
             </p>
-          ) : null}
+          )}
+          {isOwner
+            ? (
+              <>
+                <label className="block text-sm font-semibold">
+                  {hi ? "टिप्पणी (वैकल्पिक)" : "Review note (optional)"}
+                  <textarea
+                    className="ledger-input mt-1 w-full"
+                    rows={2}
+                    maxLength={2000}
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {(["checked", "exception_confirmed", "needs_help"] as const).map((decision) => (
+                    <button
+                      key={decision}
+                      type="button"
+                      disabled={saving}
+                      className={decision === "checked"
+                        ? "ledger-btn ledger-btn--electric"
+                        : "ledger-btn ledger-btn--outline"}
+                      onClick={() => onSave(decision, note)}
+                    >
+                      {decision === "checked"
+                        ? t(locale, "ops.evidence.markOk")
+                        : workLabel(decision, locale)}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )
+            : (
+              <>
+                <p className="text-sm text-desk-muted">
+                  {hi ? "इस मामले का समीक्षक जाँच सहेज सकता है।" : "The assigned reviewer can save this check."}
+                </p>
+                {onClaim && (
+                  <button
+                    type="button"
+                    className="ledger-btn ledger-btn--electric"
+                    onClick={onClaim}
+                    disabled={saving}
+                  >
+                    {hi ? "मामला लें" : "Claim case"}
+                  </button>
+                )}
+                {item.note && <p className="whitespace-pre-wrap text-sm">{item.note}</p>}
+              </>
+            )}
+          {item.category === "documents" && isOwner && (
+            <button
+              type="button"
+              disabled={saving}
+              className="ledger-btn ledger-btn--outline"
+              onClick={onRequest}
+            >
+              {hi ? "दस्तावेज़ अनुरोध तैयार करें" : "Prepare document request"}
+            </button>
+          )}
+          {next && (
+            <button
+              type="button"
+              className="ledger-link text-sm"
+              disabled={saving}
+              onClick={() => onOpenItem(next)}
+            >
+              {hi ? "अगली खुली जाँच" : "Next open check"} →
+            </button>
+          )}
+          {feedback && <p role="status" className="text-sm font-semibold">{feedback}</p>}
+          {related.length > 0 && (
+            <div className="border-t border-[color:var(--border)] pt-2 text-sm">
+              <p className="font-semibold">{hi ? "संबंधित जाँच" : "Related checks"}</p>
+              {related.map((r) => (
+                <button
+                  type="button"
+                  key={r.check_key}
+                  disabled={saving}
+                  onClick={() => onOpenItem(r)}
+                  className="ledger-link mr-3"
+                >
+                  {itemTitle(r, locale)} →
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-      </section>
-
-      <footer className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-desk border border-[color:var(--border)] bg-[color:var(--surface)] px-4 py-3 shadow-lift">
-        <button type="button" className="ledger-link text-sm" onClick={onClose}>
-          {t(locale, "ops.evidence.seeAll")}
-        </button>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="ledger-btn ledger-btn--outline" onClick={onFlag} disabled={isPageOnly || !finding}>
-            {t(locale, "ops.evidence.flag")}
-          </button>
-          <button
-            type="button"
-            className="ledger-btn ledger-btn--electric"
-            disabled={isPageOnly || !finding}
-            onClick={() => {
-              if (finding) {
-                onMarkOk(finding);
-              }
-            }}
-          >
-            {t(locale, "ops.evidence.markOk")}
-          </button>
-          <button
-            type="button"
-            className="ledger-btn ledger-btn--ink"
-            onClick={() => {
-              if (isPageOnly || isLast || openFindings.length === 0) {
-                onClose();
-                return;
-              }
-              onChangeIndex(currentIndex + 1);
-            }}
-          >
-            {isPageOnly || isLast ? t(locale, "ops.evidence.done") : t(locale, "ops.evidence.nextProblem")}
-          </button>
+      )}
+      {page && (
+        <div className="ledger-surface overflow-hidden p-2 sm:p-4">
+          {failedPage === page
+            ? (
+              <div role="alert" className="space-y-2 p-4">
+                <p>{hi ? "यह पृष्ठ नहीं खुल सका।" : "This source page could not be loaded."}</p>
+                <button className="ledger-link" onClick={() => setFailedPage(null)}>
+                  {t(locale, "ops.common.retry")}
+                </button>
+              </div>
+            )
+            : (
+              <div className="relative mx-auto w-fit max-w-full">
+                <EvidencePageImage
+                  key={page}
+                  applicationId={applicationId}
+                  pageNumber={page}
+                  alt={t(locale, "ops.evidence.pageOf") + " " + page}
+                  className="mx-auto h-auto max-w-full"
+                  onError={() => setFailedPage(page)}
+                />
+                {box && (
+                  <div
+                    aria-hidden
+                    className={`pointer-events-none absolute border-2 ${severityBoxClass(item?.severity)}`}
+                    style={box}
+                  />
+                )}
+              </div>
+            )}
         </div>
-      </footer>
-
-      <p className="sr-only">
-        <Link href="/ops">{t(locale, "ops.review.back")}</Link>
-      </p>
-    </div>
+      )}
+    </section>
   );
 }

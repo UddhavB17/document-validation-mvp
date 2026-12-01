@@ -1,8 +1,6 @@
 import { UPLOAD_TABS } from "./uploadTabOptions";
 import { UploadTab } from "./types";
 
-export { UPLOAD_TABS } from "./uploadTabOptions";
-
 export function UploadTabs({ activeTab, onChange, disabled = false }: { activeTab: UploadTab; onChange: (tab: UploadTab) => void; disabled?: boolean }) {
   return (
     <div className="mb-2 flex flex-wrap gap-1 border-b border-[#E1E5EB]" role="tablist" aria-label="Document intake method">

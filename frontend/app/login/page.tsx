@@ -53,6 +53,7 @@ export default function LoginPage() {
           <div className="flex items-center gap-3">
             <Image
               src="/ms-fincap-logo.png"
+              unoptimized
               alt="MS Fincap — Your Financial Navigator"
               width={112}
               height={80}

@@ -1,133 +1,116 @@
 "use client";
 
-import { OpsFinding, OpsPageToVerify } from "@/lib/api";
+import { useState } from "react";
+import type { OpsReviewItem } from "@/lib/api";
 import { t, useLocale } from "@/lib/i18n";
+import {
+  belongsToView,
+  type CheckDecision,
+  isOpenCheck,
+  itemTitle,
+  workLabel,
+  type WorkView,
+} from "./reviewWork";
 
-import { LedgerStamp } from "./LedgerStamp";
-import { opsFindingExplanation, pickText, takeTopFindings } from "./opsUtils";
-
-function severityTone(severity: string): "danger" | "warn" | "muted" {
-  if (severity === "HIGH") return "danger";
-  if (severity === "MEDIUM") return "warn";
-  return "muted";
-}
-
-export function FindingsList({
-  findings,
-  onOpenEvidence,
-  onMarkOk,
-  activeCode,
-  resolvedCodes,
-}: {
-  findings: OpsFinding[];
-  onOpenEvidence: (finding: OpsFinding, page: number) => void;
-  onMarkOk?: (finding: OpsFinding) => void;
-  activeCode?: string | null;
-  resolvedCodes?: Set<string>;
+export function FindingsList({ items, view, onView, onOpen }: {
+  items: OpsReviewItem[];
+  view: WorkView;
+  onView: (view: WorkView) => void;
+  onOpen: (item: OpsReviewItem) => void;
 }) {
   const { locale } = useLocale();
-  const visible = takeTopFindings(findings).filter((finding) => !resolvedCodes?.has(finding.code));
-  if (visible.length === 0) {
-    return (
-      <p className="ledger-surface px-4 py-5 text-sm font-medium text-desk-muted">
-        {t(locale, "ops.review.findingsNone")}
-      </p>
-    );
-  }
-  return (
-    <ul className="space-y-3" aria-label={t(locale, "ops.review.findings")}>
-      {visible.map((finding) => {
-        const active = activeCode === finding.code;
-        const page = finding.pages[0] ?? finding.evidence?.page ?? 1;
-        const tone = severityTone(finding.severity);
-        return (
-          <li
-            key={finding.code}
-            className={`rounded-desk border border-[color:var(--border)] px-4 py-4 shadow-soft ${
-              tone === "danger"
-                ? "ledger-rail-danger bg-[color:var(--danger-muted)]"
-                : tone === "warn"
-                  ? "ledger-rail-warn bg-[color:var(--warning-muted)]"
-                  : "bg-[color:var(--surface)]"
-            }`}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="mb-2 flex flex-wrap gap-2">
-                  <LedgerStamp tone={tone}>{finding.severity}</LedgerStamp>
-                  <LedgerStamp tone="muted">
-                    {t(locale, "ops.evidence.pageOf")} {page}
-                  </LedgerStamp>
-                </div>
-                <h3 className="font-display text-[18px] font-semibold text-desk-ink">
-                  {pickText(finding.title, locale)}
-                </h3>
-                <p className="mt-1 text-sm leading-relaxed text-desk-muted">
-                  {opsFindingExplanation(finding, locale)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenEvidence(finding, page)}
-                className={`ledger-btn ${active ? "ledger-btn--electric" : "ledger-btn--ink"}`}
-              >
-                {t(locale, "ops.review.seePage")}
-              </button>
-            </div>
-            {onMarkOk && active ? (
-              <div className="mt-3 border-t border-[color:var(--border)] pt-3">
-                <button type="button" className="ledger-btn ledger-btn--electric" onClick={() => onMarkOk(finding)}>
-                  {t(locale, "ops.review.markOk")}
-                </button>
-              </div>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
+  const hi = locale === "hi";
+  const [limit, setLimit] = useState(12);
+  const filtered = items.filter((item) => belongsToView(item, view));
+  const open = filtered.filter(isOpenCheck);
+  const saved = filtered.filter((item) => !isOpenCheck(item));
+  const row = (item: OpsReviewItem) => (
+    <li key={item.check_key} className="border-b border-[color:var(--border)] last:border-b-0">
+      <button
+        type="button"
+        onClick={() =>
+          onOpen(item)}
+        className="block w-full rounded-md px-2 py-3 text-left hover:bg-[color:var(--surface-muted)]"
+      >
+        <span className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <span className="break-words font-semibold text-desk-ink">{itemTitle(item, locale)}</span>
+          {item.status && (
+            <span className="text-xs font-semibold text-desk-indigo">
+              {workLabel(item.status as CheckDecision, locale)}
+              {item.actor_name && " · " + item.actor_name}
+            </span>
+          )}
+        </span>
+        <span className="mt-1 block break-words text-sm text-desk-muted">
+          {[
+            item.person,
+            item.document,
+            item.pages.length > 0 ? t(locale, "ops.evidence.pageOf") + " " + item.pages[0] : undefined,
+          ].filter(Boolean).join(" · ")}
+        </span>
+        {item.next_action?.[locale] && <span className="mt-1 block text-sm">{item.next_action[locale]}</span>}
+      </button>
+    </li>
   );
-}
-
-export function PagesToVerifyChips({
-  rows,
-  onOpenPage,
-}: {
-  rows: OpsPageToVerify[];
-  onOpenPage: (page: number) => void;
-}) {
-  const { locale } = useLocale();
-  if (rows.length === 0) {
-    return null;
-  }
   return (
-    <div className="space-y-2">
-      <p className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-desk-faint">
-        {t(locale, "ops.review.pagesToVerify")}
-      </p>
-      <div className="flex flex-wrap gap-2">
-        {rows.map((row) => (
+    <section
+      className="ledger-surface space-y-3 p-4 sm:p-5"
+      id="review-work"
+      aria-labelledby="review-work-title"
+    >
+      <h2 id="review-work-title" tabIndex={-1} className="font-display text-2xl font-semibold">
+        {hi ? "समीक्षा कार्य" : "Review work"}
+      </h2>
+      <div className="flex flex-wrap gap-2" role="group" aria-label={hi ? "जाँच का प्रकार" : "Type of work"}>
+        {(["all", "evidence", "internal", "documents", "checklist"] as const).map((key) => (
           <button
-            key={row.page}
+            key={key}
             type="button"
-            onClick={() => onOpenPage(row.page)}
-            className="rounded-md border border-[color:var(--border)] bg-[color:var(--surface)] px-3 py-2 text-left text-xs font-semibold text-desk-ink hover:border-[color:var(--electric)]"
+            aria-pressed={view === key}
+            className={`ledger-filter-chip${view === key ? " is-active" : ""}`}
+            onClick={() => {
+              setLimit(12);
+              onView(key);
+            }}
           >
-            <span className="font-mono text-desk-indigo">p.{row.page}</span>{" "}
-            <span className="text-desk-muted">{pickText(row.document, locale)}</span>
+            {workLabel(key, locale)}{" "}
+            <span className="count">
+              {items.filter((i) => belongsToView(i, key) && isOpenCheck(i)).length}
+            </span>
           </button>
         ))}
       </div>
-    </div>
+      {open[0]
+        ? (
+          <>
+            <button type="button" className="ledger-btn ledger-btn--electric" onClick={() => onOpen(open[0])}>
+              {hi ? "अगली खुली जाँच" : "Review next open check"} →
+            </button>
+            <ul>{open.slice(0, limit).map(row)}</ul>
+            {open.length > limit && (
+              <button
+                type="button"
+                className="ledger-link"
+                onClick={() => setLimit(limit + 12)}
+              >
+                {hi ? "और जाँच दिखाएँ" : "Show more checks"} ({open.length - limit})
+              </button>
+            )}
+          </>
+        )
+        : (
+          <p className="text-sm text-desk-muted">
+            {hi ? "इस सूची में कोई लंबित जाँच नहीं है।" : "No open checks in this list."}
+          </p>
+        )}
+      {saved.length > 0 && (
+        <details className="border-t border-[color:var(--border)] pt-3">
+          <summary className="cursor-pointer text-sm font-bold">
+            {hi ? "सहेजी गई जाँच" : "Completed checks"} ({saved.length})
+          </summary>
+          <ul>{saved.map(row)}</ul>
+        </details>
+      )}
+    </section>
   );
-}
-
-/** @deprecated Prefer PagesToVerifyChips — kept for any residual imports. */
-export function PagesToVerifyTable({
-  rows,
-  onOpenPage,
-}: {
-  rows: OpsPageToVerify[];
-  onOpenPage: (page: number) => void;
-}) {
-  return <PagesToVerifyChips rows={rows} onOpenPage={onOpenPage} />;
 }

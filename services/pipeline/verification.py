@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 from database.models import DocumentVerificationReport, GravitonRecord
 from services.audit_service import log_action
 from services.field_verification import verify_all_fields
 from services.ocr_json_export import merge_public_extracted_fields
-from services.verification_pdf_parser import VerificationPdfParseError, parse_verification_pdf
+from services.text_extractor import extract_json_object
 
 
 def _stamp_pages_from_document_index(
@@ -54,40 +55,45 @@ def _stamp_pages_from_document_index(
                 page["extracted_fields"] = fields
 
 
+def _graviton_reference(
+    header_pages: list[str],
+    ground_truth: dict[str, Any],
+) -> tuple[GravitonRecord, int | None] | None:
+    """Resolve a valid record and the last PDF header page, if embedded."""
+    if any("{" in text for text in header_pages):
+        fragments: list[str] = []
+        for number, text in enumerate(header_pages, start=1):
+            if not text:
+                if fragments:
+                    break
+                continue
+            fragments.append(text)
+            payload = extract_json_object("\n".join(fragments))
+            if payload:
+                try:
+                    return GravitonRecord.model_validate(payload), number
+                except ValidationError:
+                    break
+    if "application_id" in ground_truth:
+        try:
+            return GravitonRecord.model_validate(ground_truth), None
+        except ValidationError:
+            return None
+    return None
+
+
 def _run_document_verification(
-    pdf_path: Path,
     application_id: int,
     pages: list[dict[str, Any]],
-    ground_truth: dict[str, Any],
-) -> tuple[DocumentVerificationReport | None, set[int] | None]:
-    used_fallback = False
-    try:
-        graviton_record, document_pages = parse_verification_pdf(str(pdf_path))
-        document_page_numbers = {int(page["page_number"]) for page in document_pages}
-    except VerificationPdfParseError as exc:
-        try:
-            graviton_record = GravitonRecord.model_validate(ground_truth)
-        except ValueError as fallback_exc:
-            log_action(
-                application_id,
-                "verification_skipped",
-                {
-                    "reason": str(exc),
-                    "fallback_reason": str(fallback_exc),
-                    "pdf_path": str(pdf_path),
-                },
-            )
-            return None, None
-        used_fallback = True
-        document_page_numbers = {
-            int(page.get("page_number") or 0)
-            for page in pages
-            if str(page.get("document_type") or "") != "DB Data"
-        }
-
-    document_only_pages = [
-        page for page in pages if int(page.get("page_number") or 0) in document_page_numbers
-    ]
+    graviton_record: GravitonRecord,
+    last_header_page: int | None,
+) -> DocumentVerificationReport:
+    if last_header_page is None:
+        document_only_pages = [page for page in pages if page.get("document_type") != "DB Data"]
+    else:
+        document_only_pages = [
+            page for page in pages if int(page.get("page_number") or 0) > last_header_page
+        ]
     extracted_fields = merge_public_extracted_fields(document_only_pages)
     report = verify_all_fields(extracted_fields, graviton_record)
     log_action(
@@ -95,11 +101,13 @@ def _run_document_verification(
         "verification_completed",
         {
             "graviton_application_id": graviton_record.application_id,
-            "document_page_count": len(document_page_numbers),
+            "document_page_count": len(document_only_pages),
             "overall_match": report.overall_match,
             "match_percentage": report.match_percentage,
             "needs_manual_review": report.needs_manual_review,
-            "db_data_source": "digital_pages" if used_fallback else "verification_pdf_parser",
+            "db_data_source": "digital_pages"
+            if last_header_page is None
+            else "verification_pdf_parser",
         },
     )
-    return report, document_page_numbers
+    return report

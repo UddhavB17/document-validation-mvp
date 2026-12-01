@@ -7,10 +7,9 @@ import { useSession } from "@/lib/auth";
 import { t, useLocale, type Locale } from "@/lib/i18n";
 import { DEFAULT_THEME, THEME_OPTIONS, useTheme, type DeskTheme } from "@/lib/theme";
 
-const LOCALE_OPTIONS: Array<{ id: Locale | "mr"; label: string }> = [
+const LOCALE_OPTIONS: Array<{ id: Locale; label: string }> = [
   { id: "en", label: "English" },
   { id: "hi", label: "हिन्दी" },
-  { id: "mr", label: "मराठी" },
 ];
 
 function ThemePreview({ theme }: { theme: DeskTheme }) {
@@ -52,9 +51,8 @@ export default function OpsSettingsPage() {
   const { theme, setTheme } = useTheme();
   const session = useSession();
   const [draftTheme, setDraftTheme] = useState<DeskTheme>(theme);
-  const [draftLocale, setDraftLocale] = useState<Locale | "mr">(locale);
+  const [draftLocale, setDraftLocale] = useState<Locale>(locale);
   const [displayName, setDisplayName] = useState("");
-  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -75,17 +73,9 @@ export default function OpsSettingsPage() {
   const reviewerEmail = session.email ?? "—";
   const avatarLetter = reviewerName.charAt(0).toUpperCase() || "R";
 
-  async function handleSave() {
-    setSaving(true);
-    setSaved(false);
+  function handleSave() {
     setTheme(draftTheme);
-    if (draftLocale === "en" || draftLocale === "hi") {
-      setLocale(draftLocale);
-    }
-    // Marathi is shown as a locale chip for the mock IA; until strings ship,
-    // selecting it keeps English copy while still confirming save.
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
-    setSaving(false);
+    setLocale(draftLocale);
     setSaved(true);
   }
 
@@ -205,8 +195,8 @@ export default function OpsSettingsPage() {
             ))}
           </div>
           <div className="mt-6 flex flex-wrap items-center gap-3">
-            <button type="button" className="ledger-btn ledger-btn--ink" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? t(locale, "ops.settings.saving") : t(locale, "ops.settings.save")}
+            <button type="button" className="ledger-btn ledger-btn--ink" onClick={handleSave}>
+              {t(locale, "ops.settings.save")}
             </button>
             {saved ? <LedgerStamp tone="ok">{t(locale, "ops.settings.saved")}</LedgerStamp> : null}
           </div>

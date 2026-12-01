@@ -392,3 +392,17 @@ def test_ops_repository_returns_one_scoped_snapshot_without_ocr_text(ops_db):
     assert snapshot["application"]["loan_id"] == "LN-001"
     assert snapshot["anomalies"]
     assert all("ocr_text" not in page for page in snapshot["pages"])
+
+
+def test_archived_summary_survives_unavailable_ai_review(ops_db):
+    from database.db import get_connection
+    from services.ops_presentation import build_ops_payload
+
+    unavailable = "AI exception review unavailable. Review the saved findings and their evidence manually."
+    old = json.dumps({"overall_summary": "Two dates need comparison.", "final_recommendation": "MANUAL REVIEW"})
+    with get_connection() as conn:
+        conn.execute("UPDATE applications SET ops_summary_en = ?, llm_summary = ? WHERE id = ?",
+                     (unavailable, old, ops_db))
+    summary = build_ops_payload(ops_db)["summary"]["en"]
+    assert unavailable in summary and "Two dates need comparison." in summary
+    assert "final_recommendation" not in summary

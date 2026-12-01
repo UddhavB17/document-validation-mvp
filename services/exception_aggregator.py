@@ -147,7 +147,7 @@ def save_aggregation(application_id: int, anomalies: list[dict], final_status: s
                         _stringify(anomaly.get("found_value")),
                         anomaly.get("page_number"),
                         anomaly.get("reason"),
-                        _stringify(anomaly.get("evidence_json")),
+                        _saved_evidence(anomaly),
                     )
                     for anomaly in anomalies
                 ],
@@ -156,6 +156,25 @@ def save_aggregation(application_id: int, anomalies: list[dict], final_status: s
             "UPDATE applications SET status = ? WHERE id = ?",
             (final_status, application_id),
         )
+
+
+def _saved_evidence(anomaly: dict) -> str | None:
+    evidence = anomaly.get("evidence_json")
+    context = {
+        key: anomaly[key]
+        for key in ("person_id", "applicant_role", "field_name", "source_document_id")
+        if anomaly.get(key)
+    }
+    if not context:
+        return _stringify(evidence)
+    if isinstance(evidence, str):
+        try:
+            evidence = json.loads(evidence)
+        except ValueError:
+            return evidence
+    if evidence is not None and not isinstance(evidence, dict):
+        return _stringify(evidence)
+    return _stringify({**(evidence or {}), "review_context": context})
 
 
 def _stringify(value: object) -> str | None:

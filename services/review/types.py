@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any, Literal, TypedDict
 
 FieldStatus = Literal["match", "mismatch", "attention"]
@@ -82,40 +81,6 @@ class WorklistResponse(TypedDict):
     """Top-level reviewer worklist response."""
 
     items: list[WorklistItem]
-
-
-# Database-backed review rows.
-class AnomalyRow(TypedDict, total=False):
-    """Validation anomaly row with optional persisted metadata."""
-
-    id: int
-    application_id: int
-    rule_id: str
-    s_no: int | None
-    severity: str
-    document_type: str
-    expected_value: str
-    found_value: str
-    page_number: int | None
-    reason: str
-    status: str
-    created_at: str
-    person_id: str
-    person_role: str
-    field_name: str
-
-
-class PageRow(TypedDict, total=False):
-    """Persisted page row with decoded extracted fields."""
-
-    id: int
-    application_id: int
-    page_number: int
-    page_type: str
-    document_type: str
-    ocr_text: str
-    extracted_fields: Mapping[str, object]
-    _ocr_clean: str
 
 
 class DocumentSummary(TypedDict):

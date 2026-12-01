@@ -10,7 +10,7 @@ import fitz
 
 from services.paths import job_work_dir
 from services.pipeline.page_details import _build_db_data_fields, _is_starting_json_db_page
-from services.text_extractor import extract_digital_text
+from services.text_extractor import filter_digital_text
 
 
 def job_source_dir(job_id: int | str) -> Path:
@@ -122,16 +122,18 @@ def _mapped_ground_truth(
     }
 
 
-def _extract_digital_text_by_page(pdf_path: Path) -> dict[int, str]:
-    doc = fitz.open(pdf_path)
-    try:
-        return {
-            page_number: text
-            for page_number, page in enumerate(doc, start=1)
-            if (text := extract_digital_text(page))
-        }
-    finally:
-        doc.close()
+def _extract_pdf_text(pdf_path: Path, *, header_page_count: int) -> tuple[dict[int, str], list[str]]:
+    """Collect digital text and keep raw header fragments, including short or blank pages."""
+    digital_text: dict[int, str] = {}
+    header: list[str] = []
+    with fitz.open(pdf_path) as doc:
+        for number, page in enumerate(doc, start=1):
+            raw = page.get_text().strip()
+            if number <= header_page_count:
+                header.append(raw)
+            if text := filter_digital_text(raw):
+                digital_text[number] = text
+    return digital_text, header
 
 
 def _checklist_processing_metadata(progress_snapshot: dict[str, Any]) -> dict[str, int]:

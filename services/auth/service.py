@@ -59,16 +59,6 @@ def _check_role(role: str) -> str:
     return role
 
 
-def get_user_by_email(email: str) -> dict[str, Any] | None:
-    """Return the public user dict for ``email``, or None when unknown."""
-    with get_connection() as connection:
-        row = connection.execute(
-            f"SELECT {_PUBLIC_USER_COLUMNS} FROM users WHERE email = ?",
-            (email.strip().lower(),),
-        ).fetchone()
-    return _public_user(row) if row is not None else None
-
-
 def get_user_by_id(user_id: int) -> dict[str, Any] | None:
     """Return the public user dict for ``user_id``, or None when unknown."""
     with get_connection() as connection:

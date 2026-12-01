@@ -13,8 +13,11 @@ def load_ops_snapshot(application_id: int, *, include_pages: bool = True) -> dic
     with get_connection() as connection:
         app_row = connection.execute(
             "SELECT id, loan_id, applicant_name, product_type, status, "
-            "ops_summary_en, ops_summary_hi FROM applications WHERE id = ?",
-            (application_id,),
+            "ops_summary_en, ops_summary_hi, "
+            "CASE WHEN NULLIF(TRIM(ops_summary_en), '') IS NULL OR ops_summary_en LIKE ? "
+            "THEN llm_summary END AS llm_summary "
+            "FROM applications WHERE id = ?",
+            ("AI exception review unavailable.%", application_id),
         ).fetchone()
         if app_row is None:
             return None

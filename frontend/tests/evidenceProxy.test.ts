@@ -182,3 +182,10 @@ test("backend base prefers explicit value and trims slashes", () => {
     "http://127.0.0.1:8000",
   );
 });
+
+test("ZIP document links retain their application and merged page and discard extra query parameters", () => {
+  const parsed = parseEvidenceProxyRequest(["review", "applications", "8", "source-document", "39"], params("dpi=400"));
+  assert.equal(parsed.ok, true);
+  if (parsed.ok) assert.equal(evidenceBackendPath(parsed.value), "/review/applications/8/source-document/39");
+  assert.equal(parseEvidenceProxyPath(["review", "applications", "8", "source-document", "0"]), null);
+});

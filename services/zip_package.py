@@ -169,13 +169,6 @@ def _emit_progress(
         callback(event)
 
 
-def load_package_metadata(package_dir: str | Path) -> dict[str, Any]:
-    metadata_path = Path(package_dir) / "package.json"
-    if not metadata_path.is_file():
-        raise FileNotFoundError("Prepared ZIP package was not found")
-    return json.loads(metadata_path.read_text(encoding="utf-8"))
-
-
 def _validated_members(archive: ZipFile) -> list[ZipInfo]:
     accepted: list[ZipInfo] = []
     unsupported: list[str] = []
@@ -442,3 +435,28 @@ def _render_worksheet_pages(
                         fontname="helv",
                         lineheight=1.0,
                     )
+
+
+def original_member_pdf(member: dict) -> bytes | None:
+    """Return an unambiguous original PDF, falling back to the normalized copy for old packages."""
+    from services.storage import get_store
+    from services.storage.refs import get_ref
+
+    filename = str(member["original_filename"])
+    if Path(filename).suffix.lower() != ".pdf":
+        return None
+    ref = get_ref("intake_packages", member["package_id"], "source")
+    try:
+        if ref:
+            stream = get_store().open(ref["storage_key"])
+        else:
+            stream = Path(member["source_zip_path"]).open("rb")
+        with stream, ZipFile(stream) as archive:
+            entries = [entry for entry in archive.infolist() if entry.filename == filename]
+            if len(entries) == 1:
+                entry = entries[0]
+                if entry.file_size == member["source_size_bytes"] and entry.file_size <= max_extracted_bytes():
+                    return archive.read(entry)
+    except (OSError, BadZipFile, KeyError):
+        pass
+    return None

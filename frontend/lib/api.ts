@@ -269,6 +269,8 @@ export const applicationSchema = z.object({
   branch: nullableString,
   status: nullableString,
   llm_summary: nullableString,
+  ops_summary_en: nullableString,
+  ops_summary_hi: nullableString,
   created_at: nullableString,
   updated_at: nullableString,
   // These fields are present in some persisted application payloads, but are
@@ -945,10 +947,22 @@ export const opsWorkflowSchema = z.object({
   })),
   review_items: z.array(z.object({
     check_key: z.string(), evidence_revision: z.string(), kind: z.string(), title: z.unknown(),
+    presence: nullableString,
+    category: z.enum(["evidence", "internal", "documents"]).nullish(),
+    detail: opsTextSchema.nullish(), next_action: opsTextSchema.nullish(),
+    code: z.string().nullish(), severity: z.string().nullish(),
+    document: nullableString, person: nullableString, field: nullableString,
+    expected: nullableString, found: nullableString, actor_name: nullableString,
+    ai_detail: opsTextSchema.nullish(), ai_verdict: nullableString, ai_confidence: z.number().nullish(),
+    sources: z.array(z.object({
+      page: z.number(), filename: z.string(), source_page: z.number(), source_document_id: nullableString,
+    })).optional(),
+    related_check_keys: z.array(z.string()).optional(), evidence: opsEvidenceSchema.nullish(),
     pages: z.array(z.number()), status: z.string().nullable(), note: z.string().nullable().optional(),
     updated_at: nullableString,
   })),
   changed_review_items: z.number(),
+  source_files: z.array(z.string()).optional(),
   latest_decision: z.object({ decision: z.string().nullable(), decided_at: z.string().nullable() }).nullable(),
 });
 
@@ -972,6 +986,7 @@ export const opsTATWorklistSchema = z.object({
     application_id: z.number(), loan_id: opsDisplayStringSchema.optional(),
     applicant_name: opsDisplayStringSchema.optional(), status: opsStatusSchema,
     workflow_state: z.string(), findings_count: z.number(), updated_at: nullableString,
+    remaining_counts: z.object({ evidence: z.number(), internal: z.number(), documents: z.number() }).optional(),
     ready_at: nullableString, queue_entered_at: nullableString, owner_user_id: z.number().nullable(), owner_name: nullableString,
     waiting_reason: nullableString, next_action: z.string(),
   })),
@@ -979,9 +994,13 @@ export const opsTATWorklistSchema = z.object({
 });
 
 export type OpsTATWorklist = z.infer<typeof opsTATWorklistSchema>;
+export type OpsReviewItem = OpsWorkflow["review_items"][number];
 
-export async function fetchOpsTATWorklist(view: string): Promise<OpsTATWorklist> {
-  return getJsonResponse(`/ops/worklist?view=${encodeURIComponent(view)}`, opsTATWorklistSchema as z.ZodType<OpsTATWorklist>);
+export async function fetchOpsTATWorklist(view: string, offset = 0, limit = 100, search = "", validationStatus = "all"): Promise<OpsTATWorklist> {
+  const params = new URLSearchParams({ view, offset: String(offset), limit: String(limit) });
+  if (search) params.set("search", search);
+  if (validationStatus !== "all") params.set("validation_status", validationStatus);
+  return getJsonResponse(`/ops/worklist?${params}`, opsTATWorklistSchema as z.ZodType<OpsTATWorklist>);
 }
 
 export async function fetchOpsWorkflow(applicationId: number): Promise<OpsWorkflow> {

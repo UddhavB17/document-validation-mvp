@@ -128,8 +128,12 @@ def extract_digital_text(fitz_page: fitz.Page) -> str:
         Stripped page text when the page is digital (``len(text) > 50``),
         or an empty string when the page is scanned / blank.
     """
-    text = fitz_page.get_text().strip()
-    cleaned = clean_xml_and_metadata(text)
+    return filter_digital_text(fitz_page.get_text())
+
+
+def filter_digital_text(raw_text: str) -> str:
+    """Apply the digital-page threshold after removing PDF metadata."""
+    cleaned = clean_xml_and_metadata(raw_text.strip())
     return cleaned if len(cleaned) > _DIGITAL_THRESHOLD else ""
 
 
@@ -182,7 +186,7 @@ def extract_ground_truth(pdf_path: str | Path) -> _GroundTruth:
         doc.close()
 
     raw_text = "\n".join(digital_parts)
-    json_payload = _extract_json_payload(raw_text)
+    json_payload = extract_json_object(raw_text)
     flattened_json = _flatten_json_payload(json_payload)
 
     result: dict[str, Any] = dict(flattened_json)
@@ -226,7 +230,7 @@ def _safe_extract(fn, text: str) -> str | None:
         return None
 
 
-def _extract_json_payload(text: str) -> dict[str, Any]:
+def extract_json_object(text: str) -> dict[str, Any]:
     """Return the first JSON object found in digital DB-data text."""
     stripped = str(text or "").strip()
     if not stripped:

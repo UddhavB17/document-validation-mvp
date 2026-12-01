@@ -398,8 +398,6 @@ def _compact_unicode(value: Any) -> str:
 
 #: Fuzzy match threshold on the 0-100 scale (mirrors rapidfuzz convention).
 NAME_MATCH_THRESHOLD = 85
-#: Same threshold on the 0-1 scale used by `names_match`.
-NAME_MATCH_THRESHOLD_RATIO = 0.85
 
 # Small table-driven Devanagari romaniser (transliteration-lite). Deliberately
 # dependency-free: `indic-transliteration` is not installed. Covers consonants,

@@ -10,6 +10,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
@@ -38,6 +39,7 @@ from services.review.repository import (
     load_application_review_data,
     load_latest_decision,
     load_latest_uploaded_file,
+    load_source_member,
     load_today_activity,
 )
 from services.review.worklist import build_worklist
@@ -287,6 +289,36 @@ def get_application_source_pdf(application_id: int) -> StreamingResponse:
         _stream(),
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.get("/applications/{application_id}/source-document/{page_number}")
+def get_application_source_document(application_id: int, page_number: int) -> Response:
+    import fitz
+
+    from services.zip_package import original_member_pdf
+
+    member = load_source_member(application_id, page_number)
+    if member is None:
+        raise HTTPException(status_code=404, detail="No source document for this page")
+    filename = Path(member["original_filename"]).name
+    content = original_member_pdf(member)
+    if content is None:
+        pdf, _, _ = _application_source_bytes(application_id)
+        with fitz.open(stream=pdf, filetype="pdf") as source, fitz.open() as result:
+            start, end = member["internal_page_start"], member["internal_page_end"]
+            if not 1 <= start <= end <= source.page_count:
+                raise HTTPException(status_code=404, detail="Source document pages unavailable")
+            result.insert_pdf(source, from_page=start - 1, to_page=end - 1)
+            content = result.tobytes()
+        filename = str(Path(filename).with_suffix(".pdf"))
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline; filename*=UTF-8''" + quote(filename, safe=""),
+            "Cache-Control": "private, no-store",
+        },
     )
 
 

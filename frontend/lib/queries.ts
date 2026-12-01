@@ -11,7 +11,6 @@ import {
   api,
   fetchApplicationStatus,
   fetchOpsApplication,
-  fetchOpsWorklist,
   fetchOpsTATWorklist,
   fetchOpsWorkflow,
   fetchOpsTatMetrics,
@@ -67,8 +66,12 @@ export function useWorklist() {
   return useQuery({ queryKey: ["worklist"], queryFn: api.worklist, refetchInterval: 10000 });
 }
 
-export function useOpsWorklist(view = "all") {
-  return useQuery({ queryKey: ["opsWorklist", view], queryFn: () => fetchOpsTATWorklist(view), refetchInterval: 10000 });
+export function useOpsWorklist(view = "all", offset = 0, limit = 100, search = "", validationStatus = "all") {
+  return useQuery({
+    queryKey: ["opsWorklist", view, offset, limit, search, validationStatus],
+    queryFn: () => fetchOpsTATWorklist(view, offset, limit, search, validationStatus),
+    refetchInterval: 10000,
+  });
 }
 
 export function useOpsWorkflow(applicationId: number | null) {
@@ -266,27 +269,6 @@ export function useUndoDecision(applicationId: number) {
         queryClient.invalidateQueries({ queryKey: ["activityToday"] }),
       ]);
     },
-  });
-}
-
-const BATCH_TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "rejected"]);
-
-export function useBatchStatus(batchId: string | null) {
-  return useQuery({
-    queryKey: ["batchStatus", batchId],
-    queryFn: () => {
-      if (batchId === null) {
-        throw new Error("Batch ID is required");
-      }
-      return api.batchStatus(batchId);
-    },
-    enabled: batchId !== null,
-    refetchInterval: (query) => {
-      const items = query.state.data?.items ?? [];
-      const pending = items.some((item) => !BATCH_TERMINAL_STATUSES.has(String(item.status ?? "").toLowerCase()));
-      return pending ? 3000 : false;
-    },
-    retry: false,
   });
 }
 

@@ -5,12 +5,12 @@ import pytest
 import database.db as db
 from database.db import get_connection, init_db
 from services.ops_workflow import (
-    check_items,
     claim,
     create_document_request,
     reassign,
     record_decision,
     release,
+    review_items,
     save_check,
     update_request_item,
     workflow_detail,
@@ -21,6 +21,8 @@ from services.ops_workflow import (
 @pytest.fixture
 def ops_case(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DATABASE_PATH", tmp_path / "ops-workflow.db")
+    monkeypatch.setenv("DMEF_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("DMEF_LOCAL_STORE_DIR", str(tmp_path / "store"))
     init_db()
     with get_connection() as connection:
         app_id = int(
@@ -78,35 +80,44 @@ def test_admin_reassignment_records_actor_and_reason(ops_case):
 def test_review_progress_is_persisted_and_stale_evidence_is_rejected(ops_case):
     app_id, (owner, _) = ops_case
     claim(app_id, owner)
-    payload = {
-        "top_findings": [
-            {
-                "code": "NAME_MISMATCH",
-                "severity": "HIGH",
-                "title": {"en": "Name mismatch"},
-                "detail": {"en": "Check the source"},
-                "pages": [2],
-                "evidence": {"page": 2, "bbox": None, "text": "A. Example"},
-            }
-        ],
-        "checklist": {"rows": []},
-    }
-    item = check_items(payload)[0]
+    with get_connection() as connection:
+        connection.executemany(
+            "INSERT INTO validation_results (application_id, rule_id, severity, document_type, page_number, reason) "
+            "VALUES (?, ?, 'HIGH', ?, ?, ?)",
+            [
+                (app_id, "NAME_MISMATCH", "PAN", 2, "Check name"),
+                (app_id, "NAME_MISMATCH", "PAN", 3, "Check second name"),
+                (app_id, "SYSTEM_VALUE_UNKNOWN_S11", "KYC", None, "Check internal records"),
+                (
+                    app_id,
+                    "MISSING_DOC_S30",
+                    "Disbursement request",
+                    None,
+                    "Confirm the document is missing",
+                ),
+            ],
+        )
+    tasks = [item for item in review_items(app_id)[0] if item["kind"] == "finding"]
+    item = next(i for i in tasks if i["pages"] == [2])
+
+    def queue():
+        return worklist(app_id, owner, "mine", 10, 0)["applications"][0]["remaining_counts"]
+
+    assert queue() == {"evidence": 2, "internal": 1, "documents": 1}
     saved = save_check(
-        app_id,
-        owner,
-        item["check_key"],
-        item["evidence_revision"],
-        "checked",
-        "Compared to PAN",
-        payload,
+        app_id, owner, item["check_key"], item["evidence_revision"], "checked", "Compared to PAN"
     )
     assert saved["status"] == "checked"
-    changed = {**payload, "top_findings": [{**payload["top_findings"][0], "pages": [3]}]}
-    with pytest.raises(RuntimeError, match="Evidence changed"):
-        save_check(
-            app_id, owner, item["check_key"], item["evidence_revision"], "checked", None, changed
+    assert workflow_detail(app_id, owner)["checks"][0]["note"] == "Compared to PAN"
+    assert queue()["evidence"] == 1
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE validation_results SET reason = ? WHERE application_id = ? AND page_number = 2",
+            ("New evidence for the name", app_id),
         )
+    assert queue()["evidence"] == 2
+    with pytest.raises(RuntimeError, match="Evidence changed"):
+        save_check(app_id, owner, item["check_key"], item["evidence_revision"], "checked", None)
 
 
 def test_partial_document_response_keeps_case_waiting_until_all_items_arrive(ops_case):
@@ -152,3 +163,62 @@ def test_request_docs_decision_creates_ops_follow_up_record(ops_case):
     assert detail["case"]["ready_at"] is None
     assert detail["document_requests"][0]["status"] == "open"
     assert detail["document_request_items"][0]["item"] == "Requested documents (see review note)"
+
+
+def test_worklist_filters_before_paging_and_escapes_search(ops_case):
+    _, (owner, _) = ops_case
+    with get_connection() as conn:
+        conn.executemany(
+            "INSERT INTO applications(loan_id,applicant_name,status) VALUES (?,?,?)",
+            [("QA2", "Sample 100%", "needs_review"), ("QA3", "Sample 100", "needs_review")],
+        )
+
+    def page(offset, search):
+        return worklist(
+            None, owner, "ready", 1, offset, search=search, validation_status="needs_review"
+        )
+
+    assert page(0, "Sample")["total"] == 2
+    assert (
+        page(1, "Sample")["applications"][0]["loan_id"]
+        != page(0, "Sample")["applications"][0]["loan_id"]
+    )
+    assert [r["loan_id"] for r in page(0, "%")["applications"]] == ["QA2"]
+
+
+def test_sibling_observations_do_not_change_a_saved_zip_checks_identity():
+    from services.ops_review_tasks import _task_groups
+
+    spans = [
+        {
+            "internal_page_start": 4,
+            "internal_page_end": 7,
+            "original_filename": "bank/statement.pdf",
+            "source_document_id": "file-2",
+        }
+    ]
+    row = {
+        "rule_id": "NAME_MISMATCH",
+        "severity": "HIGH",
+        "document_type": "Bank statement",
+        "page_number": 5,
+        "expected_value": "A",
+        "found_value": "B",
+        "reason": "Compare signature",
+        "evidence_json": {"review_context": {"person_id": "primary"}},
+    }
+    (check,) = _task_groups([row], spans, {"id": 1})
+    peers = _task_groups(
+        [
+            row,
+            {**row, "found_value": "C"},
+            {**row, "evidence_json": {"review_context": {"person_id": "coapplicant_1"}}},
+        ],
+        spans,
+        {"id": 1},
+    )
+    assert len({p["check_key"] for p in peers}) == 3
+    assert [(p["check_key"], p["evidence_revision"]) for p in peers].count(
+        (check["check_key"], check["evidence_revision"])
+    ) == 1
+    assert check["sources"][0]["source_page"] == 2

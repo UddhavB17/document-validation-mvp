@@ -54,13 +54,13 @@ export default function UploadPage() {
       <UploadTabs activeTab={activeTab} onChange={changeTab} disabled={busyTabs.zip || busyTabs.mapped} />
 
       {activeTab === "zip" ? <ol className="grid grid-cols-1 gap-3 rounded-xl border border-[#E1E5EB] bg-[#F6F7FA] p-4 text-xs font-medium text-[#5C6B7A] sm:grid-cols-3" aria-label="Document intake steps">
-        <li className={activeTab === "zip" ? "font-bold text-[#2B4C7E]" : undefined}>
+        <li className="font-bold text-[#2B4C7E]">
           <span className="mr-1 font-mono">1.</span> Prepare the original ZIP
         </li>
-        <li className={activeTab === "zip" ? "font-bold text-[#2B4C7E]" : undefined}>
+        <li className="font-bold text-[#2B4C7E]">
           <span className="mr-1 font-mono">2.</span> Inspect the source-file inventory
         </li>
-        <li className={activeTab === "zip" ? "font-bold text-[#2B4C7E]" : undefined}>
+        <li className="font-bold text-[#2B4C7E]">
           <span className="mr-1 font-mono">3.</span> Verify trusted data and submit
         </li>
       </ol> : null}

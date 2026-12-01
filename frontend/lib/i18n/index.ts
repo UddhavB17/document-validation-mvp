@@ -10,6 +10,7 @@ export type I18nKey = keyof typeof en;
 
 export const LOCALE_STORAGE_KEY = "dmef_locale";
 export const LOCALE_COOKIE = "dmef_locale";
+const LOCALE_CHANGE = "dmef-locale-change";
 
 const STRINGS = { en, hi } as const;
 
@@ -47,6 +48,16 @@ export function useLocale(): { locale: Locale; setLocale: (next: Locale) => void
 
   useEffect(() => {
     setLocaleState(readStoredLocale());
+    const onChange = (event: Event) => setLocaleState((event as CustomEvent<Locale>).detail);
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LOCALE_STORAGE_KEY || event.key === null) setLocaleState(readStoredLocale());
+    };
+    window.addEventListener(LOCALE_CHANGE, onChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(LOCALE_CHANGE, onChange);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   useEffect(() => {
@@ -54,13 +65,13 @@ export function useLocale(): { locale: Locale; setLocale: (next: Locale) => void
   }, [locale]);
 
   const setLocale = useCallback((next: Locale) => {
-    setLocaleState(next);
     try {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
       document.cookie = `${LOCALE_COOKIE}=${next}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
     } catch {
       // Locale persistence is best-effort; the in-memory choice still applies.
     }
+    window.dispatchEvent(new CustomEvent(LOCALE_CHANGE, { detail: next }));
   }, []);
 
   return { locale, setLocale };

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import statistics
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
 from database.db import dialect, get_connection
+from services.ops_review_tasks import CATEGORIES, load_review_tasks
 
 
 def utc_now() -> str:
@@ -108,8 +111,9 @@ def workflow_detail(application_id: int, user_id: int) -> dict[str, Any]:
             (application_id,),
         ).fetchall()
         checks = connection.execute(
-            "SELECT check_key, evidence_revision, status, note, actor_user_id, updated_at "
-            "FROM ops_review_checks WHERE application_id = ?",
+            "SELECT s.check_key, s.evidence_revision, s.status, s.note, s.actor_user_id, s.updated_at, "
+            "u.display_name AS actor_name FROM ops_review_checks s LEFT JOIN users u ON u.id = s.actor_user_id "
+            "WHERE s.application_id = ?",
             (application_id,),
         ).fetchall()
         decision = connection.execute(
@@ -131,7 +135,8 @@ def workflow_detail(application_id: int, user_id: int) -> dict[str, Any]:
 
 
 def worklist(
-    application_id: int | None, user_id: int, view: str, limit: int, offset: int
+    application_id: int | None, user_id: int, view: str, limit: int, offset: int,
+    *, search: str = "", validation_status: str | None = None,
 ) -> dict[str, Any]:
     now = utc_now()
     active_progress = "('queued','processing','retrying','paused')"
@@ -175,6 +180,24 @@ def worklist(
         if application_id is not None:
             where = f"({where}) AND a.id = ?"
             parameters.append(application_id)
+        active = f"(COALESCE(p.status,'') IN {active_progress} OR COALESCE(j.status,'') IN {active_jobs})"
+        status_expr = (
+            f"CASE WHEN {active} THEN 'processing' "
+            "WHEN j.status = 'failed' OR LOWER(a.status) = 'failed' THEN 'failed' "
+            "WHEN LOWER(a.status) IN ('clean','verified','verified_with_override','accepted') THEN 'clean' "
+            "WHEN LOWER(a.status) = 'processing' THEN 'processing' ELSE 'needs_review' END"
+        )
+        if validation_status is not None:
+            where += f" AND ({status_expr}) = ?"
+            parameters.append(validation_status)
+        if term := search.strip().lower():
+            escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            query = "(LOWER(a.loan_id) LIKE ? ESCAPE '!' OR LOWER(a.applicant_name) LIKE ? ESCAPE '!'"
+            parameters.extend([f"%{escaped}%", f"%{escaped}%"])
+            if match := re.fullmatch(r"(?:app-)?0*([0-9]{1,18})", term):
+                query += " OR a.id = ?"
+                parameters.append(int(match[1]))
+            where += " AND " + query + ")"
         joins = (
             " FROM applications a LEFT JOIN ops_cases c ON c.application_id = a.id "
             "LEFT JOIN pipeline_progress p ON p.application_id = a.id "
@@ -188,7 +211,7 @@ def worklist(
             "SELECT a.id, a.loan_id, a.applicant_name, a.status, a.updated_at, "
             "c.owner_user_id, c.workflow_state, c.waiting_reason, c.ready_at, c.returned_at, "
             "c.first_started_at, c.first_outcome_at, c.completed_at, u.display_name AS owner_name, "
-            f"(p.status IN {active_progress} OR j.status IN {active_jobs}) AS processing, "
+            f"{active} AS processing, {status_expr} AS validation_status, "
             "(SELECT COUNT(*) FROM validation_results v WHERE v.application_id = a.id AND COALESCE(v.status, '') != 'dismissed_by_llm') AS findings_count"
             + joins
             + " LEFT JOIN users u ON u.id = c.owner_user_id WHERE "
@@ -196,6 +219,21 @@ def worklist(
             + f" ORDER BY {ready_order} ASC, a.id ASC LIMIT ? OFFSET ?",
             tuple(parameters + [limit, offset]),
         ).fetchall()
+
+        active_ids = [
+            int(row["id"]) for row in rows if not row["processing"]
+            and row["workflow_state"] != "completed"
+            and str(row["status"] or "").lower() not in {"processing", "verified", "verified_with_override", "accepted"}
+        ]
+        task_data = load_review_tasks(connection, active_ids, display=False)
+        resolved = defaultdict(set)
+        if active_ids:
+            marks = ", ".join("?" for _ in active_ids)
+            for saved in connection.execute(
+                f"SELECT application_id, check_key, evidence_revision FROM ops_review_checks WHERE application_id IN ({marks}) "
+                "AND status IN ('checked', 'exception_confirmed')", tuple(active_ids)
+            ).fetchall():
+                resolved[saved["application_id"]].add((saved["check_key"], saved["evidence_revision"]))
 
     items: list[dict[str, Any]] = []
     for raw in rows:
@@ -227,12 +265,17 @@ def worklist(
             continue
         if application_id is not None and app_id != application_id:
             continue
+        counts = dict.fromkeys(CATEGORIES, 0)
+        for task in task_data.get(app_id, ([], []))[0]:
+            if (task["check_key"], task["evidence_revision"]) not in resolved[app_id]:
+                counts[task["category"]] += 1
         items.append(
             {
                 "application_id": app_id,
+                "remaining_counts": counts,
                 "loan_id": item.get("loan_id"),
                 "applicant_name": item.get("applicant_name"),
-                "status": "processing" if state == "processing" else app_status,
+                "status": item["validation_status"],
                 "workflow_state": state,
                 "findings_count": int(item.get("findings_count") or 0),
                 "updated_at": item.get("updated_at"),
@@ -256,7 +299,7 @@ def worklist(
         )
     total = int(total_row["total"] or 0)
     return {
-        "applications": items[offset : offset + limit],
+        "applications": items,
         "total": total,
         "limit": limit,
         "offset": offset,
@@ -375,32 +418,8 @@ def review_next(user_id: int) -> int | None:
     return int(candidates["id"])
 
 
-def check_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def checklist_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
     items = []
-    for finding in payload.get("top_findings", []):
-        content = {
-            "code": finding.get("code"),
-            "severity": finding.get("severity"),
-            "title": finding.get("title"),
-            "detail": finding.get("detail"),
-            "pages": finding.get("pages", []),
-            "evidence": finding.get("evidence"),
-        }
-        revision = hashlib.sha256(
-            json.dumps(content, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()
-        key = hashlib.sha256(f"finding:{revision}".encode()).hexdigest()[:32]
-        items.append(
-            {
-                "check_key": key,
-                "evidence_revision": revision,
-                "kind": "finding",
-                "title": finding.get("title"),
-                "pages": finding.get("pages", []),
-                "status": None,
-                "note": None,
-            }
-        )
     for row in payload.get("checklist", {}).get("rows", []):
         content = {
             "s_no": row.get("s_no"),
@@ -417,6 +436,7 @@ def check_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "check_key": key,
                 "evidence_revision": revision,
                 "kind": "checklist",
+                "presence": row.get("status"),
                 "title": row.get("description"),
                 "pages": row.get("pages", []),
                 "status": None,
@@ -426,6 +446,15 @@ def check_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def review_items(application_id: int) -> tuple[list[dict], list[str]]:
+    from services.ops_presentation import build_ops_payload
+
+    payload = build_ops_payload(application_id)
+    with get_connection() as connection:
+        tasks, source_files = load_review_tasks(connection, [application_id], display=True)[application_id]
+    return [*tasks, *checklist_items(payload)], source_files
+
+
 def save_check(
     application_id: int,
     user_id: int,
@@ -433,24 +462,28 @@ def save_check(
     revision: str,
     status: str,
     note: str | None,
-    payload: dict[str, Any],
 ) -> dict[str, Any]:
     if status not in {"checked", "exception_confirmed", "needs_help"}:
         raise ValueError("Invalid review check status")
-    current = next((item for item in check_items(payload) if item["check_key"] == check_key), None)
-    if current is None or current["evidence_revision"] != revision:
-        raise RuntimeError("Evidence changed; refresh the case before saving this check")
+    from services.ops_presentation import build_ops_payload
+
+    checklist = [] if check_key.startswith("f-") else checklist_items(build_ops_payload(application_id))
     now = utc_now()
     with get_connection() as connection:
         _begin_write(connection)
         case = connection.execute(
-            "SELECT owner_user_id FROM ops_cases WHERE application_id = ?" + _for_update(),
+            "SELECT owner_user_id, workflow_state FROM ops_cases WHERE application_id = ?" + _for_update(),
             (application_id,),
         ).fetchone()
         if case is None:
             raise KeyError(application_id)
         if case["owner_user_id"] is None or int(case["owner_user_id"]) != user_id:
             raise PermissionError("Claim this case before saving review progress")
+        if case["workflow_state"] == "completed":
+            raise RuntimeError("This case is completed")
+        current_items = load_review_tasks(connection, [application_id], display=False)[application_id][0] if check_key.startswith("f-") else checklist
+        if not any(i["check_key"] == check_key and i["evidence_revision"] == revision for i in current_items):
+            raise RuntimeError("Evidence changed; refresh the case before saving this check")
         connection.execute(
             "INSERT INTO ops_review_checks (application_id, check_key, evidence_revision, status, note, actor_user_id, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (application_id, check_key) DO UPDATE SET "

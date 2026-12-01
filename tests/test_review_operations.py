@@ -194,3 +194,39 @@ def test_explicit_restart_can_reprocess_a_completed_application(tmp_path, monkey
     assert result["resume_from_checkpoint"] is True
     assert result["refresh_cached_ocr"] is True
     assert submitted
+
+
+def test_source_document_resolves_original_member_within_one_case(tmp_path, monkeypatch, auth_headers):
+    from zipfile import ZipFile
+
+    import fitz
+
+    monkeypatch.setattr(db, "DATABASE_PATH", tmp_path / "dmef.db")
+    app_id, merged = _seed_pdf_application(tmp_path)
+    archive_path = tmp_path / "submission.zip"
+    with fitz.open() as member:
+        member.new_page().insert_text((72, 72), "Original statement")
+        original = member.tobytes()
+    with ZipFile(archive_path, "w") as archive:
+        archive.writestr("Statements/Bank.pdf", original)
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO intake_packages(package_id,application_id,source_filename,source_zip_path,"
+            "normalized_pdf_path,total_files,total_pages) VALUES (?,?,?,?,?,?,?)",
+            ("package-one", app_id, "submission.zip", str(archive_path), str(merged), 1, 1),
+        )
+        conn.execute(
+            "INSERT INTO intake_documents(package_id,source_document_id,original_filename,file_type,"
+            "source_size_bytes,page_count,internal_page_start,internal_page_end) VALUES(?,?,?,?,?,1,1,1)",
+            ("package-one", "file-0001", "Statements/Bank.pdf", "pdf", len(original)),
+        )
+    client = TestClient(app)
+    def fetch(case, page):
+        return client.get(f"/review/applications/{case}/source-document/{page}", headers=auth_headers)
+    assert fetch(app_id, 1).content == original
+    assert fetch(app_id, 2).status_code == 404
+    assert fetch(app_id + 1, 1).status_code == 404
+    archive_path.unlink()
+    with fitz.open(stream=fetch(app_id, 1).content, filetype="pdf") as restored:
+        assert restored.page_count == 1
+        assert "Evidence page" in restored[0].get_text()

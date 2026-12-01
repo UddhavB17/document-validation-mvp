@@ -52,21 +52,6 @@ PAGE_SUMMARY_COLUMNS = (
 )
 
 
-def load_pages_summary(application_id: int) -> list[JsonRow]:
-    """Load compact page summaries (no ``ocr_text``, no meta)."""
-    with get_connection() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT {PAGE_SUMMARY_COLUMNS}
-            FROM pages
-            WHERE application_id = ?
-            ORDER BY page_number
-            """,
-            (application_id,),
-        ).fetchall()
-    return [coerce_json_row(row) for row in rows]
-
-
 def load_page_text(application_id: int, page_number: int) -> JsonRow | None:
     """Load one page's OCR text with its confidence and document type."""
     with get_connection() as connection:
@@ -518,5 +503,20 @@ def load_latest_uploaded_file(application_id: int) -> JsonRow | None:
             LIMIT 1
             """,
             (application_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def load_source_member(application_id: int, page: int) -> JsonRow | None:
+    """Resolve a merged page only against the case's latest ZIP inventory."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT p.package_id, p.source_zip_path, d.original_filename, d.source_size_bytes, "
+            "d.internal_page_start, d.internal_page_end FROM intake_documents d "
+            "JOIN intake_packages p ON p.package_id = d.package_id "
+            "WHERE p.package_id = (SELECT package_id FROM intake_packages WHERE application_id = ? "
+            "ORDER BY created_at DESC, package_id DESC LIMIT 1) "
+            "AND ? BETWEEN d.internal_page_start AND d.internal_page_end",
+            (application_id, page),
         ).fetchone()
     return dict(row) if row else None

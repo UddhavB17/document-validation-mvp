@@ -378,6 +378,29 @@ def _summaries(findings: list[dict]) -> dict[str, str]:
     }
 
 
+def _legacy_english_summary(raw: str | None) -> str:
+    """Read only case-level prose from older plain, TOON, or JSON reports."""
+    text = (raw or "").strip()
+    for _ in range(4):
+        if not text:
+            break
+        if text.startswith("overall_summary:"):
+            text = re.split(r"\n(?:final_recommendation:|page_summaries\b)", text, maxsplit=1)[0]
+            text = text.removeprefix("overall_summary:").strip()
+        if text.startswith(("```", "[")):
+            break
+        if not text.startswith(("{", '"')):
+            return text[:6000]
+        try:
+            value = json.loads(text)
+        except ValueError:
+            break
+        if isinstance(value, dict):
+            value = value.get("overall_summary")
+        text = value.strip() if isinstance(value, str) else ""
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # Database loading
 # ---------------------------------------------------------------------------
@@ -512,16 +535,21 @@ def build_ops_payload(application_id: int) -> dict:
     # Recompute inexpensive groups so newly supported categories are included
     # for existing applications without reprocessing their documents.
     ai_assessments = _load_ops_ai_assessments(application_id) if anomalies else {}
-    all_findings = compute_findings(anomalies, ai_assessments)
-    findings = all_findings
-    overflow: list[dict] = []
-    if application.get("ops_summary_en") and application.get("ops_summary_hi"):
-        summary = {
-            "en": str(application["ops_summary_en"]),
-            "hi": str(application["ops_summary_hi"]),
-        }
-    else:
-        summary = _summaries(findings)
+    findings = compute_findings(anomalies, ai_assessments)
+    fallback = _summaries(findings)
+    saved_english = (application.get("ops_summary_en") or "").strip()
+    archived = _legacy_english_summary(application.get("llm_summary"))
+    summary = {
+        "en": saved_english or archived or fallback["en"],
+        "hi": (application.get("ops_summary_hi") or "").strip() or fallback["hi"],
+    }
+
+    if saved_english.startswith("AI exception review unavailable."):
+        # Historical runs can retain the rules-based validation summary even
+        # when the later AI review failed. Keep its provenance visible.
+        summary["en"] = (saved_english + "\n\nSaved validation summary\n" + (archived or fallback["en"]))[:6000]
+        if application.get("ops_summary_hi"):
+            summary["hi"] = (summary["hi"] + "\n\nसत्यापन सारांश\n" + fallback["hi"])[:6000]
 
     job_status = str(job.get("status") or "").strip().casefold()
     failure_reason = job.get("failure_reason") or job.get("error")
@@ -563,43 +591,11 @@ def build_ops_payload(application_id: int) -> dict:
         },
         "summary": summary,
         "top_findings": findings,
-        "pages_to_verify": overflow,
+        "pages_to_verify": [],
         "checklist": _checklist_section(
             application, pages, anomalies, snapshot["checklist_context"]
         ),
     }
-
-
-def _overflow_pages(all_overflow: list[dict], anomalies: list[dict]) -> list[dict]:
-    """Group findings beyond the top 5 by page for manual verification."""
-    by_page: dict[int, list[str]] = {}
-    for finding in all_overflow:
-        for page_num in finding.get("pages", []):
-            by_page.setdefault(int(page_num), []).append(finding["code"])
-    doc_by_page: dict[int, Any] = {}
-    for anomaly in anomalies:
-        for page_num in _anomaly_pages(anomaly):
-            doc_by_page.setdefault(int(page_num), anomaly.get("document_type"))
-    result = []
-    for page_num in sorted(by_page):
-        document_type = doc_by_page.get(page_num)
-        problems_en = ", ".join(
-            SUMMARY_PHRASES[code]["en"] for code in dict.fromkeys(by_page[page_num])
-        )
-        problems_hi = ", ".join(
-            SUMMARY_PHRASES[code]["hi"] for code in dict.fromkeys(by_page[page_num])
-        )
-        result.append(
-            {
-                "page": int(page_num),
-                "document": {
-                    "en": document_label(document_type, "en"),
-                    "hi": document_label(document_type, "hi"),
-                },
-                "problem": {"en": problems_en, "hi": problems_hi},
-            }
-        )
-    return result
 
 
 def store_ops_payload(application_id: int) -> dict | None:
@@ -609,12 +605,10 @@ def store_ops_payload(application_id: int) -> dict | None:
         if snapshot is None:
             return None
         anomalies = snapshot["anomalies"]
-        all_findings = compute_findings(anomalies)
-        findings = all_findings
-        overflow: list[dict] = []
+        findings = compute_findings(anomalies)
         stored = {
             "top_findings": findings,
-            "pages_to_verify": overflow,
+            "pages_to_verify": [],
             "summary": _summaries(findings),
         }
         with get_connection() as connection:

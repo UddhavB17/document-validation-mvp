@@ -56,16 +56,6 @@ def vision_free_units_monthly() -> int:
     return get_int("DMEF_VISION_FREE_UNITS_MONTHLY", DEFAULT_VISION_FREE_UNITS_MONTHLY, minimum=0)
 
 
-def vision_units_by_month() -> list[dict[str, Any]]:
-    """Billable Vision API units per calendar month (``YYYY-MM``).
-
-    Counts ``processing`` events routed to Google Vision — one per scanned
-    page sent to the API. Months with no usage are absent, never zero-filled.
-    """
-    with get_connection() as connection:
-        return _vision_units_by_month(connection)
-
-
 def _vision_units_by_month(connection: Any) -> list[dict[str, Any]]:
     if not _table_exists(connection, "ocr_route_events"):
         return []
@@ -79,12 +69,6 @@ def _vision_units_by_month(connection: Any) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001 - unexpected shape; report no usage
         return []
     return [{"month": str(row["month"]), "units": int(row["units"])} for row in rows]
-
-
-def llm_totals() -> dict[str, Any]:
-    """Total LLM calls and estimated USD across all models."""
-    with get_connection() as connection:
-        return _llm_totals(connection)
 
 
 def _llm_totals(connection: Any) -> dict[str, Any]:

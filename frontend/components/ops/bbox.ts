@@ -42,18 +42,7 @@ const SEVERITY_BOX: Record<Severity, string> = {
   LOW: "border-severity-low",
 };
 
-const SEVERITY_PILL: Record<Severity, string> = {
-  HIGH: "bg-severity-high",
-  MEDIUM: "bg-severity-medium",
-  LOW: "bg-severity-low",
-};
-
 /** Border token class for the evidence overlay box. */
 export function severityBoxClass(value: string | null | undefined): string {
   return SEVERITY_BOX[normalizeSeverity(value)];
-}
-
-/** Solid background token class for severity dots and pills. */
-export function severityPillClass(value: string | null | undefined): string {
-  return SEVERITY_PILL[normalizeSeverity(value)];
 }
