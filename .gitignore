@@ -64,3 +64,10 @@ data/logs/*
 *.jsonl
 *.sqlite
 *.sqlite3
+
+# Keep applicant exports and diagnostic records out of commits.
+/*_export.csv
+/comparison_data_*.md
+/classification_diagnostic_report.md
+/diagnose_results.txt
+*.db.bak

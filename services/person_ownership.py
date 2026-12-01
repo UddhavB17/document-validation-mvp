@@ -853,7 +853,7 @@ def bank_statement_has_holder_evidence(page: dict[str, Any]) -> bool:
 def name_matches_trusted_person(observed: Any, person: dict[str, Any]) -> bool:
     """True when an observed name identifies the trusted person.
 
-    Tolerates duplicated tokens ("Aarav Demoak"), reordered tokens, and
+    Tolerates duplicated tokens ("Demo Demo"), reordered tokens, and
     extra tokens that belong to the person's trusted father/mother name
     ("Anupkumar Chetanbhai Suthar" for applicant "Suthar Anupkumar" whose
     father is "Chetanbhai ... Suthar").

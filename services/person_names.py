@@ -504,7 +504,7 @@ def name_match_score(left: Any, right: Any) -> float:
     # what identifies the person.
     if len(left_tokens) == len(right_tokens) and set(left_tokens) == set(right_tokens):
         return 100.0
-    # "Unkar" vs "Aarav Demoat": the shorter token list prefixes the longer one.
+    # "Demo" vs "Demo Person": the shorter token list prefixes the longer one.
     if len(left_tokens) <= len(right_tokens):
         short, long = left_tokens, right_tokens
     else:
